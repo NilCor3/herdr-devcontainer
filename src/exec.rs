@@ -1,8 +1,29 @@
+use std::path::Path;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Payload {
     Shell,
     Command(String),
 }
+
+/// Carries the mapped working directory into the container. `devcontainer exec`
+/// has no workdir option, so the directory travels as an env var and a fixed
+/// script `cd`s into it: no repository path is ever spliced into a shell string.
+pub const CWD_VAR: &str = "HERDR_DEVC_CWD";
+
+/// Run by `sh` inside the container before the real shell. A directory that is
+/// not visible there (a checkout outside the mount) is reported, not fatal.
+pub const CD_SCRIPT: &str = concat!(
+    r#"cd -- "$HERDR_DEVC_CWD" 2>/dev/null || "#,
+    r#"echo "note: $HERDR_DEVC_CWD is not available in the container; starting in $PWD" >&2; "#,
+    r#"exec "$@""#
+);
+
+/// Both `docker exec` and `devcontainer exec` start the container shell with
+/// TERM=xterm (8 colours), which strips prompt themes down to their fallback
+/// palette. The pane's own TERM (e.g. xterm-kitty) usually has no terminfo in
+/// the image; xterm-256color ships in every common base image.
+pub const CONTAINER_TERM: &str = "xterm-256color";
 
 /// Everything the container-side invocation needs. A struct rather than a
 /// parameter list because `workdir`, `shell` and the container id are all bare
@@ -10,10 +31,16 @@ pub enum Payload {
 /// argv that fails only at runtime.
 #[derive(Debug, Clone)]
 pub struct ExecSpec<'a> {
+    pub devcontainer_bin: &'a Path,
     pub container_id: &'a str,
-    pub remote_user: Option<&'a str>,
+    /// Lets the CLI resolve the merged configuration (remoteUser, remoteEnv)
+    /// exactly as VS Code does.
+    pub workspace_folder: &'a Path,
+    pub config: Option<&'a Path>,
     pub workdir: &'a str,
     pub shell: &'a str,
+    /// The pane's COLORTERM, forwarded so truecolor themes keep working.
+    pub colorterm: Option<&'a str>,
     pub env: &'a [String],
     pub payload: &'a Payload,
 }
@@ -43,13 +70,6 @@ const LOGIN_INTERACTIVE_SHELLS: &[&str] = &[
 /// `~/.bashrc` and no profile file at all are common (`devcontainers/base` is
 /// one), so adding `-l` for bash silently loses the very environment this is
 /// here to collect.
-///
-/// The listed shells keep `-l`, and the `/etc/profile` values that come with
-/// it, because zsh reads `~/.zshrc` for any interactive shell and the ash/dash
-/// family has no rc file to miss. Two cases fall between the cracks and are
-/// accepted: a `/bin/sh` that is really bash runs in POSIX mode and reads
-/// neither, and a shell whose basename is not `bash` but whose behavior is
-/// bash's gets login treatment.
 fn startup_flags(shell: &str, interactive_only: bool) -> Option<&'static str> {
     let base = shell.rsplit('/').next().unwrap_or_default();
     match base {
@@ -61,23 +81,39 @@ fn startup_flags(shell: &str, interactive_only: bool) -> Option<&'static str> {
     }
 }
 
+fn remote_env(argv: &mut Vec<String>, assignment: String) {
+    argv.push("--remote-env".to_string());
+    argv.push(assignment);
+}
+
 pub fn exec_argv(spec: &ExecSpec) -> Vec<String> {
-    let mut argv: Vec<String> = ["docker", "exec", "-i", "-t"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    if let Some(user) = spec.remote_user.filter(|u| !u.is_empty()) {
-        argv.push("-u".to_string());
-        argv.push(user.to_string());
+    let mut argv = vec![
+        spec.devcontainer_bin.display().to_string(),
+        "exec".to_string(),
+        "--container-id".to_string(),
+        spec.container_id.to_string(),
+        "--workspace-folder".to_string(),
+        spec.workspace_folder.display().to_string(),
+    ];
+    if let Some(cfg) = spec.config {
+        argv.push("--config".to_string());
+        argv.push(cfg.display().to_string());
     }
+    remote_env(&mut argv, format!("{CWD_VAR}={}", spec.workdir));
+    remote_env(&mut argv, format!("TERM={CONTAINER_TERM}"));
+    if let Some(ct) = spec.colorterm.filter(|c| !c.is_empty()) {
+        remote_env(&mut argv, format!("COLORTERM={ct}"));
+    }
+    // After the defaults, so a repository's `env` can override TERM/COLORTERM.
     for assignment in spec.env {
-        argv.push("-e".to_string());
-        argv.push(assignment.clone());
+        remote_env(&mut argv, assignment.clone());
     }
-    argv.push("-w".to_string());
-    argv.push(spec.workdir.to_string());
-    argv.push(spec.container_id.to_string());
-    argv.push(spec.shell.to_string());
+    // `sh` does the cd, then execs the real shell with its arguments as argv.
+    argv.extend(
+        ["sh", "-c", CD_SCRIPT, "sh", spec.shell]
+            .iter()
+            .map(|s| s.to_string()),
+    );
     match spec.payload {
         // The pane's tty already makes a flagless shell interactive; `-i` is
         // passed anyway, where it is safe to, so the shape does not depend on
@@ -92,60 +128,149 @@ pub fn exec_argv(spec: &ExecSpec) -> Vec<String> {
             // Deliberately *not* prefixed with `exec`. The payload is an
             // arbitrary shell fragment, and `exec` only accepts a command:
             // `exec source env.sh && claude` dies with "exec: source: not
-            // found". The shell stays the payload's parent — `-i` turns on job
-            // control, which suppresses the usual exec optimization (verified
-            // under a tty: zsh and dash both fork) — but job control is also
-            // what hands the payload its own foreground process group, so the
-            // pane's signals still reach it.
+            // found".
             argv.push(cmd.clone());
         }
     }
     argv
 }
 
+/// The agent a command pane runs, for herdr's `HERDR_AGENT`. herdr finds agents
+/// by their process, and the process here is the host-side exec, so without
+/// this an agent in the container is invisible. Only a plain first word
+/// (`claude`, `/usr/bin/codex`) names one; `source env.sh && claude` or
+/// `FOO=1 claude` does not, and then nothing is claimed.
+pub fn agent_name(payload: &Payload) -> Option<String> {
+    let Payload::Command(cmd) = payload else {
+        return None;
+    };
+    let first = cmd.split_whitespace().next()?;
+    let base = first.rsplit('/').next()?;
+    let plain = !base.is_empty()
+        && base
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    (plain && base != "source" && base != ".").then(|| base.to_string())
+}
+
 /// Replaces the current process. Returns only if exec failed.
-pub fn exec_into(argv: &[String]) -> std::io::Error {
+pub fn exec_into(argv: &[String], agent: Option<&str>) -> std::io::Error {
     use std::os::unix::process::CommandExt;
-    std::process::Command::new(&argv[0]).args(&argv[1..]).exec()
+    let mut cmd = std::process::Command::new(&argv[0]);
+    cmd.args(&argv[1..]);
+    if let Some(agent) = agent {
+        cmd.env("HERDR_AGENT", agent);
+    }
+    cmd.exec()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     const NO_ENV: &[String] = &[];
 
     fn spec<'a>(workdir: &'a str, shell: &'a str, payload: &'a Payload) -> ExecSpec<'a> {
         ExecSpec {
+            devcontainer_bin: Path::new("/bin/devcontainer"),
             container_id: "c0ffee",
-            remote_user: None,
+            workspace_folder: Path::new("/r"),
+            config: None,
             workdir,
             shell,
+            colorterm: None,
             env: NO_ENV,
             payload,
         }
     }
 
+    /// The values that follow each `--remote-env`.
+    fn remote_envs(argv: &[String]) -> Vec<&str> {
+        argv.windows(2)
+            .filter(|w| w[0] == "--remote-env")
+            .map(|w| w[1].as_str())
+            .collect()
+    }
+
     #[test]
     fn shell_variant_builds_the_full_argv() {
-        let argv = exec_argv(&ExecSpec {
-            remote_user: Some("vscode"),
-            ..spec("/workspaces/p/sub", "/bin/zsh", &Payload::Shell)
-        });
+        let argv = exec_argv(&spec("/r/sub", "/bin/zsh", &Payload::Shell));
         assert_eq!(
             argv,
             vec![
-                "docker",
+                "/bin/devcontainer",
                 "exec",
-                "-i",
-                "-t",
-                "-u",
-                "vscode",
-                "-w",
-                "/workspaces/p/sub",
+                "--container-id",
                 "c0ffee",
+                "--workspace-folder",
+                "/r",
+                "--remote-env",
+                "HERDR_DEVC_CWD=/r/sub",
+                "--remote-env",
+                "TERM=xterm-256color",
+                "sh",
+                "-c",
+                CD_SCRIPT,
+                "sh",
                 "/bin/zsh",
                 "-li"
+            ]
+        );
+    }
+
+    #[test]
+    fn custom_config_is_passed_like_devcontainer_up() {
+        let argv = exec_argv(&ExecSpec {
+            config: Some(Path::new("/r/alt.json")),
+            ..spec("/r", "sh", &Payload::Shell)
+        });
+        let i = argv.iter().position(|a| a == "--config").unwrap();
+        assert_eq!(argv[i + 1], "/r/alt.json");
+    }
+
+    #[test]
+    fn the_workdir_only_travels_as_an_env_value() {
+        // Never spliced into the script: a hostile path stays data.
+        let hostile = "/w/di r/'quoted'; rm -rf $HOME";
+        let argv = exec_argv(&spec(hostile, "sh", &Payload::Shell));
+        assert!(remote_envs(&argv).contains(&format!("{CWD_VAR}={hostile}").as_str()));
+        assert!(!CD_SCRIPT.contains(hostile));
+        assert_eq!(argv.iter().filter(|a| a.contains("rm -rf")).count(), 1);
+    }
+
+    #[test]
+    fn colorterm_is_forwarded_only_when_set() {
+        let argv = exec_argv(&ExecSpec {
+            colorterm: Some("truecolor"),
+            ..spec("/w", "sh", &Payload::Shell)
+        });
+        assert!(remote_envs(&argv).contains(&"COLORTERM=truecolor"));
+        for unset in [None, Some("")] {
+            let argv = exec_argv(&ExecSpec {
+                colorterm: unset,
+                ..spec("/w", "sh", &Payload::Shell)
+            });
+            assert!(!remote_envs(&argv)
+                .iter()
+                .any(|e| e.starts_with("COLORTERM")));
+        }
+    }
+
+    #[test]
+    fn repo_env_comes_after_the_defaults_so_it_can_override_them() {
+        let env = vec!["TERM=screen-256color".to_string(), "BAZ=qu ux".to_string()];
+        let argv = exec_argv(&ExecSpec {
+            env: &env,
+            ..spec("/w", "sh", &Payload::Shell)
+        });
+        assert_eq!(
+            remote_envs(&argv),
+            vec![
+                "HERDR_DEVC_CWD=/w",
+                "TERM=xterm-256color",
+                "TERM=screen-256color",
+                "BAZ=qu ux"
             ]
         );
     }
@@ -184,21 +309,18 @@ mod tests {
     #[test]
     fn an_unknown_shell_gets_the_portable_form_rather_than_broken_flags() {
         // `tcsh -lic` fails with "Unknown option: `-lic'" — a pane that never
-        // opens, which is worse than the plain `sh` this replaced. Verified in
-        // an alpine container with tcsh installed.
+        // opens, which is worse than the plain `sh` this replaced.
         let argv = exec_argv(&spec("/w", "/bin/tcsh", &Payload::Command("claude".into())));
         assert_eq!(
             argv[argv.len() - 3..],
             ["/bin/tcsh".to_string(), "-c".into(), "claude".into()]
         );
-        // Nothing but the shell itself: a tty makes it interactive already.
         let argv = exec_argv(&spec("/w", "/bin/tcsh", &Payload::Shell));
         assert_eq!(argv.last().unwrap(), "/bin/tcsh");
     }
 
     #[test]
     fn the_known_shells_all_take_login_interactive_flags() {
-        // Each verified to accept the combined flags before being listed.
         for shell in [
             "/bin/zsh",
             "/bin/dash",
@@ -228,39 +350,15 @@ mod tests {
     }
 
     #[test]
-    fn env_assignments_become_dash_e_pairs() {
-        let env = vec!["FOO=bar".to_string(), "BAZ=qu ux".to_string()];
-        let argv = exec_argv(&ExecSpec {
-            env: &env,
-            ..spec("/w", "sh", &Payload::Shell)
-        });
-        let pairs: Vec<&String> = argv
-            .iter()
-            .skip_while(|a| *a != "-e")
-            .take(4)
-            .collect::<Vec<_>>();
-        assert_eq!(pairs, vec!["-e", "FOO=bar", "-e", "BAZ=qu ux"]);
-    }
-
-    #[test]
-    fn no_env_means_no_dash_e() {
-        let argv = exec_argv(&spec("/w", "sh", &Payload::Shell));
-        assert!(!argv.contains(&"-e".to_string()));
-    }
-
-    #[test]
-    fn empty_remote_user_is_omitted() {
-        let argv = exec_argv(&ExecSpec {
-            remote_user: Some(""),
-            ..spec("/w", "sh", &Payload::Shell)
-        });
-        assert!(!argv.contains(&"-u".to_string()));
-    }
-
-    #[test]
-    fn hostile_workdir_stays_one_argv_element() {
-        let hostile = "/w/di r/'quoted'";
-        let argv = exec_argv(&spec(hostile, "sh", &Payload::Shell));
-        assert!(argv.contains(&hostile.to_string()));
+    fn agent_name_is_the_plain_first_word_of_a_command() {
+        let name = |c: &str| agent_name(&Payload::Command(c.into()));
+        assert_eq!(name("claude").as_deref(), Some("claude"));
+        assert_eq!(name("claude --model opus").as_deref(), Some("claude"));
+        assert_eq!(name("/usr/local/bin/codex").as_deref(), Some("codex"));
+        assert_eq!(name("source ~/env.sh && claude"), None);
+        assert_eq!(name(". ~/env.sh; claude"), None);
+        assert_eq!(name("FOO=1 claude"), None);
+        assert_eq!(name("  "), None);
+        assert_eq!(agent_name(&Payload::Shell), None);
     }
 }

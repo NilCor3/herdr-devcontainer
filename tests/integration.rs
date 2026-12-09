@@ -317,23 +317,25 @@ fn bring_up_exec_and_stop_roundtrip() {
     assert!(exec_shell.starts_with('/'), "{exec_shell} is not a path");
     let payload = exec::Payload::Command("echo alive $ALIVE_MARKER".into());
     let argv = exec::exec_argv(&exec::ExecSpec {
+        devcontainer_bin: &devcontainer_bin,
         container_id: &result.container_id,
-        remote_user: result.remote_user.as_deref(),
+        workspace_folder: &repo,
+        config: None,
         workdir: &result.remote_workspace_folder,
         shell: &exec_shell,
+        colorterm: None,
         env: &["ALIVE_MARKER=yes".to_string()],
         payload: &payload,
     });
-    // Drop -t for a non-tty test environment.
-    let argv: Vec<&str> = argv
-        .iter()
-        .map(String::as_str)
-        .filter(|a| *a != "-t")
-        .collect();
-    let out = Command::new(argv[0]).args(&argv[1..]).output().unwrap();
-    // "alive yes" rather than "alive": the marker proves `-e` reached the
-    // container, which is the only way repo-configured env gets in.
-    assert!(String::from_utf8_lossy(&out.stdout).contains("alive yes"));
+    let out = Command::new(&argv[0]).args(&argv[1..]).output().unwrap();
+    // "alive yes" rather than "alive": the marker proves `--remote-env` reached
+    // the container, which is the only way repo-configured env gets in.
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("alive yes"),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
 
     sh_ok(&repo, "docker", &["stop", &result.container_id]);
 }

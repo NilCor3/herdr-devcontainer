@@ -20,9 +20,17 @@ pub fn run_pane(shell: bool) -> Result<(), Error> {
 
     let ctx = context::load_context();
     let process_cwd = std::env::current_dir()?;
-    let repo_root = context::resolve_repo_root(&ctx, &process_cwd)?;
-
-    let repo_cfg = cfg.repo(&repo_root);
+    let main_root = context::resolve_repo_root(&ctx, &process_cwd)?;
+    let cwd = context::pane_cwd(&ctx, &process_cwd);
+    // Repo settings stay keyed on the main checkout, also for an opted-in worktree.
+    let repo_cfg = cfg.repo(&main_root);
+    let repo_root = match worktree_with_own_container(&main_root, &cwd.path) {
+        Some(checkout) => {
+            eprintln!("note: using the dev container of {}", checkout.display());
+            checkout
+        }
+        None => main_root,
+    };
     let detection = detect::detect(&repo_root, &repo_cfg)?;
 
     let path_var = std::env::var("PATH").unwrap_or_default();
@@ -44,7 +52,6 @@ pub fn run_pane(shell: bool) -> Result<(), Error> {
         )?
     };
 
-    let cwd = context::pane_cwd(&ctx, &process_cwd);
     if let Some(unresolved) = &cwd.unresolved {
         eprintln!(
             "note: {unresolved} could not be resolved; starting from {} instead",
@@ -78,16 +85,37 @@ pub fn run_pane(shell: bool) -> Result<(), Error> {
                 shell::FALLBACK_SHELL.to_string()
             }),
     };
+    let colorterm = std::env::var("COLORTERM").ok();
     let argv = exec::exec_argv(&exec::ExecSpec {
+        devcontainer_bin: &devcontainer_bin,
         container_id: &up_result.container_id,
-        remote_user: up_result.remote_user.as_deref(),
+        workspace_folder: &repo_root,
+        config: detection.config_arg.as_deref(),
         workdir: &wd.path,
         shell: &exec_shell,
+        colorterm: colorterm.as_deref(),
         env: &repo_cfg.env,
         payload: &payload,
     });
+    let agent = exec::agent_name(&payload);
     // exec_into replaces the process; reaching the line below means it failed.
-    Err(Error::Io(exec::exec_into(&argv)))
+    Err(Error::Io(exec::exec_into(&argv, agent.as_deref())))
+}
+
+/// Per-worktree opt-in: a linked worktree that has its own running dev
+/// container (opened with "Reopen in Container" on that folder, which labels it
+/// with the worktree path) uses it. Every other worktree shares the main
+/// checkout's container.
+fn worktree_with_own_container(main_root: &Path, cwd: &Path) -> Option<std::path::PathBuf> {
+    let checkout = context::checkout_root(cwd)?;
+    if checkout == main_root {
+        return None;
+    }
+    let containers = discover::list(&checkout, &detect::config_candidates(&checkout, None)).ok()?;
+    containers
+        .iter()
+        .any(|c| c.state == "running")
+        .then_some(checkout)
 }
 
 #[cfg(test)]

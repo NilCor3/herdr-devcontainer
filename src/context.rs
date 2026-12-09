@@ -101,6 +101,21 @@ pub fn pane_cwd(ctx: &PluginContext, process_cwd: &Path) -> PaneCwd {
     }
 }
 
+/// The checkout `dir` belongs to: the main worktree or a linked one.
+pub fn checkout_root(dir: &Path) -> Option<PathBuf> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    Path::new(text.trim()).canonicalize().ok()
+}
+
 /// The first `worktree` entry of `git worktree list --porcelain` is the main
 /// worktree — the repo-scoped container identity from the spec.
 fn main_worktree_root(dir: &Path) -> Option<PathBuf> {

@@ -23,10 +23,27 @@ pub fn map_workdir(repo_root: &Path, cwd: &Path, remote_root: &str) -> Workdir {
                 outside_repo: false,
             }
         }
+        Err(_) if is_sibling_under_identity_mount(repo_root, cwd, remote_root) => Workdir {
+            path: cwd.to_string_lossy().into_owned(),
+            outside_repo: false,
+        },
         Err(_) => Workdir {
             path: remote_root.trim_end_matches('/').to_string(),
             outside_repo: true,
         },
+    }
+}
+
+/// A config that mounts the repo's parent at its host path (`workspaceFolder`
+/// equal to the host repo root) makes sibling checkouts, such as linked
+/// worktrees next to the repo, visible in the container at the same paths. The
+/// mount itself isn't visible from here, so the exec step reports a directory
+/// that turns out to be missing instead of failing.
+fn is_sibling_under_identity_mount(repo_root: &Path, cwd: &Path, remote_root: &str) -> bool {
+    let identity = Path::new(remote_root.trim_end_matches('/')) == repo_root;
+    match repo_root.parent() {
+        Some(parent) if identity && parent != Path::new("/") => cwd.starts_with(parent),
+        _ => false,
     }
 }
 
@@ -52,6 +69,47 @@ mod tests {
     fn trailing_slash_on_remote_root_does_not_double() {
         let wd = map_workdir(Path::new("/r"), Path::new("/r/sub"), "/workspaces/p/");
         assert_eq!(wd.path, "/workspaces/p/sub");
+    }
+
+    #[test]
+    fn sibling_worktree_maps_to_itself_under_an_identity_mount() {
+        let wd = map_workdir(
+            Path::new("/u/dev/learn/rentals"),
+            Path::new("/u/dev/learn/rentals-feat/web"),
+            "/u/dev/learn/rentals",
+        );
+        assert_eq!(wd.path, "/u/dev/learn/rentals-feat/web");
+        assert!(!wd.outside_repo);
+    }
+
+    #[test]
+    fn sibling_is_not_mapped_when_the_workspace_is_elsewhere() {
+        // Default /workspaces mount: the sibling isn't in the container.
+        let wd = map_workdir(
+            Path::new("/u/dev/learn/rentals"),
+            Path::new("/u/dev/learn/rentals-feat"),
+            "/workspaces/rentals",
+        );
+        assert_eq!(wd.path, "/workspaces/rentals");
+        assert!(wd.outside_repo);
+    }
+
+    #[test]
+    fn identity_mount_does_not_reach_beyond_the_parent() {
+        let wd = map_workdir(
+            Path::new("/u/dev/learn/rentals"),
+            Path::new("/u/dev/other"),
+            "/u/dev/learn/rentals/",
+        );
+        assert_eq!(wd.path, "/u/dev/learn/rentals");
+        assert!(wd.outside_repo);
+    }
+
+    #[test]
+    fn a_repo_at_the_top_level_has_no_siblings_to_map() {
+        // Parent "/" would make every path a sibling.
+        let wd = map_workdir(Path::new("/repo"), Path::new("/etc"), "/repo");
+        assert!(wd.outside_repo);
     }
 
     #[test]
