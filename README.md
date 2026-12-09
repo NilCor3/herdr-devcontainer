@@ -1,12 +1,18 @@
 # herdr-devcontainer — Dev Container panes for Herdr
 
+> **Fork of [gambtho/herdr-devcontainer](https://github.com/gambtho/herdr-devcontainer)** (v0.2.1) with:
+> macOS support; entering containers with `devcontainer exec` (remoteUser and the merged
+> `remoteEnv` as in VS Code, `TERM=xterm-256color`, `COLORTERM`, `SHELL`); `HERDR_AGENT` on
+> agent panes so herdr shows their status; sibling worktrees mapped into the project's
+> container and a worktree's own container preferred when it runs; global `shell` and
+> `host_shell` settings; and `default-shell` for herdr's `default_shell`. The rest of this
+> README is upstream's, updated where these changes apply.
+
 <p align="center">
-  <a href="https://github.com/gambtho/herdr-devcontainer/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/gambtho/herdr-devcontainer"></a>
   <a href="https://herdr.dev/plugins"><img alt="Herdr plugin" src="https://img.shields.io/badge/herdr-plugin-76e6a3"></a>
   <a href="https://herdr.dev/docs/plugins/"><img alt="Requires Herdr 0.8.0 or newer" src="https://img.shields.io/badge/herdr-%E2%89%A50.8.0-6db8ff"></a>
-  <img alt="Linux and WSL2" src="https://img.shields.io/badge/platform-Linux%20%7C%20WSL2-f2c66d">
-  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/github/license/gambtho/herdr-devcontainer"></a>
-  <a href="https://github.com/gambtho/herdr-devcontainer/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/gambtho/herdr-devcontainer/actions/workflows/ci.yml/badge.svg"></a>
+  <img alt="Linux, WSL2 and macOS" src="https://img.shields.io/badge/platform-Linux%20%7C%20WSL2%20%7C%20macOS-f2c66d">
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
 
 <p align="center">
@@ -29,8 +35,8 @@ the matching path inside the container, and replaces itself with a `docker exec`
 the other side of the container boundary. There is no second container format
 and nothing here re-implements `devcontainer.json`.
 
-> **Current boundary:** Linux, including WSL2 — the manifest declares
-> `platforms = ["linux"]`. Installing from GitHub compiles the Rust plugin
+> **Current boundary:** Linux, including WSL2, and macOS (Docker Desktop) — the
+> manifest declares `platforms = ["linux", "macos"]`. Installing from GitHub compiles the Rust plugin
 > locally, so a Rust toolchain must be present. The target directory must be a
 > Git repository with a Dev Container configuration, unless that repository is
 > explicitly forced on in plugin config.
@@ -40,7 +46,7 @@ and nothing here re-implements `devcontainer.json`.
 | | |
 |---|---|
 | [Herdr](https://herdr.dev) | **0.8.0 or newer** (`min_herdr_version` in the manifest) |
-| Platform | Linux or WSL2 |
+| Platform | Linux, WSL2 or macOS |
 | Git | any recent version; the plugin shells out to `git worktree list` |
 | Docker | with a reachable daemon |
 | [Dev Containers CLI](https://github.com/devcontainers/cli) | `npm install -g @devcontainers/cli` |
@@ -62,7 +68,7 @@ cannot drift away from what actually compiles.
 Install the latest reviewed release:
 
 ```sh
-herdr plugin install gambtho/herdr-devcontainer --ref v0.2.1
+herdr plugin install NilCor3/herdr-devcontainer --ref v0.3.0
 ```
 
 Herdr clones the tagged source and runs the manifest's `cargo build --release`
@@ -72,7 +78,7 @@ prompt.
 To follow current development on `main` instead — which is not a release:
 
 ```sh
-herdr plugin install gambtho/herdr-devcontainer
+herdr plugin install NilCor3/herdr-devcontainer
 ```
 
 Verify what got registered:
@@ -416,13 +422,13 @@ installing the plugin into a real Herdr and exercising all three entrypoints.
 
 ## Status
 
-The current release is
-[`v0.2.1`](https://github.com/gambtho/herdr-devcontainer/releases/tag/v0.2.1),
+This fork's version is `v0.3.0` (upstream's last release is
+[`v0.2.1`](https://github.com/gambtho/herdr-devcontainer/releases/tag/v0.2.1)),
 matching the version in both `Cargo.toml` and the plugin manifest. Pin to it
 with `--ref` to install a reviewed revision:
 
 ```sh
-herdr plugin install gambtho/herdr-devcontainer --ref v0.2.1
+herdr plugin install NilCor3/herdr-devcontainer --ref v0.3.0
 ```
 
 An install without `--ref` follows the current default branch instead.

@@ -3,8 +3,7 @@ version: 2
 updates:
   # GitHub Actions only. Pinned action majors go stale silently — the Node 20
   # runtime deprecation that annotated every CI run is exactly this class of
-  # problem — and an action bump cannot affect what the plugin does at runtime,
-  # so these are safe to land automatically once CI is green.
+  # problem. Bumps are reviewed and merged by hand (no auto-merge in this fork).
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
