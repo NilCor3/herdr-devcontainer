@@ -1,6 +1,7 @@
 pub mod compose;
 pub mod config;
 pub mod context;
+pub mod default_shell;
 pub mod detect;
 pub mod discover;
 pub mod error;

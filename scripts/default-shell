@@ -1,0 +1,8 @@
+#!/bin/sh
+# herdr `[terminal] default_shell` takes an executable, not a command line, so
+# this forwards to `herdr-devc default-shell`: a shell inside the project's Dev
+# Container, or the host shell. Without a built binary, always the host shell.
+bin="$(dirname "$0")/../target/release/herdr-devc"
+[ -x "$bin" ] && exec "$bin" default-shell "$@"
+echo "note: herdr-devc is not built; opening a host shell" >&2
+exec /bin/zsh "$@"

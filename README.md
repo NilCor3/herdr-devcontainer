@@ -155,6 +155,24 @@ project.
   container it will stop — the whole Compose project, where there is one — and
   proceeds only on `y` or `yes`.
 
+## Container shells for every new pane
+
+Point herdr's default shell at `scripts/default-shell` (it must be an
+executable, not a command line):
+
+```toml
+[terminal]
+default_shell = "/path/to/herdr-devcontainer/scripts/default-shell"
+```
+
+Every new pane (splits, a new workspace's first pane, worktree workspaces) then
+opens a shell inside the project's Dev Container when its directory is inside a
+project with a Dev Container config, and the host shell (`host_shell`, else
+`$SHELL`) everywhere else. A repo with `enabled = "false"` gets the host shell,
+and any failure prints a note and falls back to the host shell, so a pane is
+never left broken. The check outside projects is a file lookup (tens of
+milliseconds).
+
 ## Keybindings
 
 Bind the fully qualified action id (`<plugin id>.<action id>`):
@@ -211,6 +229,7 @@ up_args = ["--mount", "type=bind,source=/data,target=/data"]   # appended after 
 | Setting | Meaning |
 |---|---|
 | `command` | Payload for the `command` pane; default `claude` |
+| `host_shell` | Shell `default-shell` uses outside Dev Container projects; default `$SHELL` |
 | `shell` (global) | Shell (name or path) for every repo, used when the container has it (looked up on the user's PATH); otherwise the probed login shell. A repo's `shell` wins |
 | `up_timeout_secs` | Bring-up timeout in seconds; default `300` |
 | `up_args` (global) | Extra arguments appended to `devcontainer up` for every repository |

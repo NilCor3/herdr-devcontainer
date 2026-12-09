@@ -47,6 +47,9 @@ pub struct Config {
     /// Preferred shell for every repo (name or path), used when the container
     /// has it; a repo's own `shell` wins. Unset: the probed login shell.
     pub shell: Option<String>,
+    /// The shell `default-shell` falls back to outside Dev Container projects.
+    /// Unset: `$SHELL`.
+    pub host_shell: Option<String>,
     pub up_timeout_secs: u64,
     pub up_args: Vec<String>,
     pub warnings: Vec<String>,
@@ -58,6 +61,7 @@ impl Config {
         Config {
             command: DEFAULT_COMMAND.to_string(),
             shell: None,
+            host_shell: None,
             up_timeout_secs: DEFAULT_UP_TIMEOUT_SECS,
             up_args: Vec::new(),
             warnings: Vec::new(),
@@ -171,6 +175,12 @@ pub fn parse(text: &str) -> Config {
                 _ => cfg
                     .warnings
                     .push("`shell` must be a non-empty string".into()),
+            },
+            "host_shell" => match value.as_str() {
+                Some(s) if !s.trim().is_empty() => cfg.host_shell = Some(s.trim().to_string()),
+                _ => cfg
+                    .warnings
+                    .push("`host_shell` must be a non-empty string".into()),
             },
             "up_timeout_secs" => match value.as_integer() {
                 Some(n) if n > 0 => cfg.up_timeout_secs = n as u64,

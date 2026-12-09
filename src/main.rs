@@ -1,5 +1,5 @@
 use herdr_devcontainer::error::Error;
-use herdr_devcontainer::{open, pane};
+use herdr_devcontainer::{default_shell, open, pane};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -13,8 +13,12 @@ fn main() {
             result
         }
         Some("open") => open::run_open(args.get(1).map(String::as_str)),
+        // Never returns, and never holds: it always ends in some shell.
+        Some("default-shell") => default_shell::run(&args[1..]),
         _ => {
-            eprintln!("usage: herdr-devc <pane [--shell] | stop | open <entrypoint>>");
+            eprintln!(
+                "usage: herdr-devc <pane [--shell] | stop | open <entrypoint> | default-shell [shell args]>"
+            );
             std::process::exit(2);
         }
     };
