@@ -34,9 +34,21 @@ pub fn host_shell(configured: Option<&str>, env_shell: Option<&str>) -> String {
         .to_string()
 }
 
+/// Whether this is a pane starting an interactive shell, the only case that
+/// goes into a container. herdr exports `SHELL` as this wrapper, so host tools
+/// that run `$SHELL -c '…'` (agents, editors, git UIs) also land here; those
+/// must run on the host exactly as asked.
+pub fn is_interactive_start(args: &[String], stdin_is_tty: bool) -> bool {
+    stdin_is_tty
+        && args
+            .iter()
+            .all(|a| matches!(a.as_str(), "-l" | "-i" | "-il" | "-li" | "--login"))
+}
+
 /// Never returns: execs the container shell (via `pane::run_pane`) or the host
 /// shell with herdr's arguments (e.g. `-l`).
 pub fn run(args: &[String]) -> ! {
+    use std::io::IsTerminal;
     let cfg = config::load();
     let configured_host = cfg.as_ref().ok().and_then(|c| c.host_shell.clone());
     let host = host_shell(
@@ -44,10 +56,11 @@ pub fn run(args: &[String]) -> ! {
         std::env::var("SHELL").ok().as_deref(),
     );
 
-    let in_project = std::env::current_dir()
-        .ok()
-        .and_then(|cwd| find_devcontainer_root(&cwd))
-        .is_some();
+    let in_project = is_interactive_start(args, std::io::stdin().is_terminal())
+        && std::env::current_dir()
+            .ok()
+            .and_then(|cwd| find_devcontainer_root(&cwd))
+            .is_some();
     if in_project {
         match pane::run_pane(true) {
             // A repo opted out with `enabled = "false"`: a plain host shell.
@@ -63,7 +76,11 @@ pub fn run(args: &[String]) -> ! {
 
 fn exec_host(shell: &str, args: &[String]) -> ! {
     use std::os::unix::process::CommandExt;
-    let err = std::process::Command::new(shell).args(args).exec();
+    // Programs started from this shell see the real shell, not the wrapper.
+    let err = std::process::Command::new(shell)
+        .args(args)
+        .env("SHELL", shell)
+        .exec();
     eprintln!("error: could not start {shell}: {err}");
     // Last resort: a pane with a POSIX shell beats a pane that closes at once.
     let err = std::process::Command::new("/bin/sh").exec();
@@ -100,6 +117,20 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("plain")).unwrap();
         assert_eq!(find_devcontainer_root(&tmp.path().join("plain")), None);
+    }
+
+    #[test]
+    fn only_plain_interactive_starts_go_into_a_container() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(is_interactive_start(&a(&[]), true));
+        assert!(is_interactive_start(&a(&["-l"]), true));
+        assert!(is_interactive_start(&a(&["-il"]), true));
+        // `$SHELL -c '…'` from a host tool runs on the host.
+        assert!(!is_interactive_start(&a(&["-c", "git status"]), true));
+        assert!(!is_interactive_start(&a(&["-lc", "ls"]), true));
+        assert!(!is_interactive_start(&a(&["script.sh"]), true));
+        // No terminal: a script or pipe, never a pane.
+        assert!(!is_interactive_start(&a(&[]), false));
     }
 
     #[test]
