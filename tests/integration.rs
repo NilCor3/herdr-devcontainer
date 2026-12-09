@@ -9,6 +9,18 @@ use std::time::Duration;
 
 use herdr_devcontainer::{compose, detect, discover, exec, preflight, shell, stop, up};
 
+/// Runs `cmd` (a shell command line) under script(1), which gives it a pty.
+/// util-linux and BSD/macOS script(1) take different arguments.
+fn script_command(cmd: &str) -> Command {
+    let mut c = Command::new("script");
+    if cfg!(target_os = "macos") {
+        c.args(["-q", "/dev/null", "sh", "-c", cmd]);
+    } else {
+        c.args(["-qec", cmd, "/dev/null"]);
+    }
+    c
+}
+
 fn sh_ok(dir: &Path, cmd: &str, args: &[&str]) {
     let status = Command::new(cmd)
         .current_dir(dir)
@@ -356,8 +368,7 @@ fn the_binary_brings_up_and_execs_from_a_pane_invocation() {
     // when stdin is not a terminal — which it never is under a test harness.
     // A herdr pane always has one, so allocate a pty here rather than making
     // the product's argv depend on the caller's tty.
-    let out = Command::new("script")
-        .args(["-qec", &format!("{bin} pane"), "/dev/null"])
+    let out = script_command(&format!("{bin} pane"))
         .current_dir(&repo)
         .env("HERDR_PLUGIN_CONTEXT_JSON", &ctx)
         .env("XDG_CONFIG_HOME", &cfg_dir)
