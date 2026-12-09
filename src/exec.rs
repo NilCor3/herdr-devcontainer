@@ -101,6 +101,9 @@ pub fn exec_argv(spec: &ExecSpec) -> Vec<String> {
     }
     remote_env(&mut argv, format!("{CWD_VAR}={}", spec.workdir));
     remote_env(&mut argv, format!("TERM={CONTAINER_TERM}"));
+    // `docker exec` starts nothing that sets SHELL, and tools in the container
+    // (agents running `$SHELL -c`) need it to name the shell they run in.
+    remote_env(&mut argv, format!("SHELL={}", spec.shell));
     if let Some(ct) = spec.colorterm.filter(|c| !c.is_empty()) {
         remote_env(&mut argv, format!("COLORTERM={ct}"));
     }
@@ -209,6 +212,8 @@ mod tests {
                 "HERDR_DEVC_CWD=/r/sub",
                 "--remote-env",
                 "TERM=xterm-256color",
+                "--remote-env",
+                "SHELL=/bin/zsh",
                 "sh",
                 "-c",
                 CD_SCRIPT,
@@ -269,6 +274,7 @@ mod tests {
             vec![
                 "HERDR_DEVC_CWD=/w",
                 "TERM=xterm-256color",
+                "SHELL=sh",
                 "TERM=screen-256color",
                 "BAZ=qu ux"
             ]
