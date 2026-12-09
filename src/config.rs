@@ -44,6 +44,9 @@ impl Default for RepoConfig {
 #[derive(Debug)]
 pub struct Config {
     pub command: String,
+    /// Preferred shell for every repo (name or path), used when the container
+    /// has it; a repo's own `shell` wins. Unset: the probed login shell.
+    pub shell: Option<String>,
     pub up_timeout_secs: u64,
     pub up_args: Vec<String>,
     pub warnings: Vec<String>,
@@ -54,6 +57,7 @@ impl Config {
     pub fn default_config() -> Self {
         Config {
             command: DEFAULT_COMMAND.to_string(),
+            shell: None,
             up_timeout_secs: DEFAULT_UP_TIMEOUT_SECS,
             up_args: Vec::new(),
             warnings: Vec::new(),
@@ -161,6 +165,12 @@ pub fn parse(text: &str) -> Config {
                 _ => cfg
                     .warnings
                     .push("`command` must be a non-empty string".into()),
+            },
+            "shell" => match value.as_str() {
+                Some(s) if !s.trim().is_empty() => cfg.shell = Some(s.trim().to_string()),
+                _ => cfg
+                    .warnings
+                    .push("`shell` must be a non-empty string".into()),
             },
             "up_timeout_secs" => match value.as_integer() {
                 Some(n) if n > 0 => cfg.up_timeout_secs = n as u64,
@@ -339,6 +349,15 @@ mod tests {
         let rc = cfg.repo(Path::new("/x/repo"));
         assert_eq!(rc.enabled, Enabled::False);
         assert_eq!(rc.config.as_deref(), Some(".devcontainer/alt.json"));
+    }
+
+    #[test]
+    fn global_shell_parses_and_a_blank_one_warns() {
+        assert_eq!(parse("shell = \"zsh\"\n").shell.as_deref(), Some("zsh"));
+        assert_eq!(parse("").shell, None);
+        let cfg = parse("shell = \" \"\n");
+        assert_eq!(cfg.shell, None);
+        assert!(cfg.warnings.iter().any(|w| w.contains("`shell`")));
     }
 
     #[test]

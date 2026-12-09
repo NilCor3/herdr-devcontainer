@@ -74,9 +74,19 @@ pub fn run_pane(shell: bool) -> Result<(), Error> {
     // Configured value wins; otherwise ask the container. A probe that cannot
     // answer says so and says why, because the `sh` fallback silently
     // reinstates the missing rc files this exists to load.
-    let exec_shell = match repo_cfg.shell.clone() {
+    let remote_user = up_result.remote_user.as_deref();
+    // A global preference applies only where the image has that shell; a repo's
+    // own setting is taken as given.
+    let preferred = cfg.shell.as_deref().and_then(|name| {
+        let found = shell::lookup(&up_result.container_id, remote_user, name);
+        if found.is_none() {
+            eprintln!("note: {name} is not installed in this container; using the login shell");
+        }
+        found
+    });
+    let exec_shell = match repo_cfg.shell.clone().or(preferred) {
         Some(configured) => configured,
-        None => shell::probe(&up_result.container_id, up_result.remote_user.as_deref())
+        None => shell::probe(&up_result.container_id, remote_user)
             .unwrap_or_else(|why| {
                 eprintln!(
                     "note: could not read the container user's login shell ({why}); using {}, so rc files like ~/.zshrc will not be loaded",

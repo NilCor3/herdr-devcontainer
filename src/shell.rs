@@ -30,6 +30,41 @@ pub fn probe_argv(container_id: &str, remote_user: Option<&str>) -> Vec<String> 
     argv
 }
 
+/// Looks `name` up on the container user's PATH. The name is passed as an
+/// argument to a fixed script, never spliced into it.
+pub fn lookup_argv(container_id: &str, remote_user: Option<&str>, name: &str) -> Vec<String> {
+    let mut argv: Vec<String> = ["docker", "exec"].iter().map(|s| s.to_string()).collect();
+    if let Some(user) = remote_user.filter(|u| !u.is_empty()) {
+        argv.push("-u".to_string());
+        argv.push(user.to_string());
+    }
+    argv.extend(
+        [
+            container_id,
+            "sh",
+            "-c",
+            r#"command -v -- "$1""#,
+            "sh",
+            name,
+        ]
+        .iter()
+        .map(|s| s.to_string()),
+    );
+    argv
+}
+
+/// The absolute path of `name` in the container, if it is installed there.
+pub fn lookup(container_id: &str, remote_user: Option<&str>, name: &str) -> Option<String> {
+    let res = run(
+        &lookup_argv(container_id, remote_user, name),
+        Duration::from_secs(5),
+        StderrMode::Capture,
+    )
+    .ok()?;
+    let path = res.stdout.trim();
+    (res.exit_code == Some(0) && path.starts_with('/')).then(|| path.to_string())
+}
+
 /// Field 7 of a passwd entry, when it names a shell we can actually exec.
 ///
 /// A `nologin`/`false` shell is a refusal, not a shell: honoring it would turn
@@ -84,6 +119,26 @@ pub fn probe(container_id: &str, remote_user: Option<&str>) -> Result<String, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lookup_passes_the_name_as_an_argument_not_script() {
+        let argv = lookup_argv("c0ffee", Some("node"), "zsh; rm -rf /");
+        assert_eq!(
+            argv,
+            vec![
+                "docker",
+                "exec",
+                "-u",
+                "node",
+                "c0ffee",
+                "sh",
+                "-c",
+                r#"command -v -- "$1""#,
+                "sh",
+                "zsh; rm -rf /"
+            ]
+        );
+    }
 
     #[test]
     fn probe_runs_as_the_remote_user_when_there_is_one() {

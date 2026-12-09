@@ -191,6 +191,9 @@ empty:
 # Any command available inside the container: claude, codex, opencode, ...
 command = "claude"
 
+# Preferred shell for every repo, used when the container has it.
+shell = "zsh"
+
 # Ceiling for `devcontainer up`, in seconds.
 up_timeout_secs = 300
 
@@ -208,6 +211,7 @@ up_args = ["--mount", "type=bind,source=/data,target=/data"]   # appended after 
 | Setting | Meaning |
 |---|---|
 | `command` | Payload for the `command` pane; default `claude` |
+| `shell` (global) | Shell (name or path) for every repo, used when the container has it (looked up on the user's PATH); otherwise the probed login shell. A repo's `shell` wins |
 | `up_timeout_secs` | Bring-up timeout in seconds; default `300` |
 | `up_args` (global) | Extra arguments appended to `devcontainer up` for every repository |
 | `enabled = "auto"` | Require a Dev Container config at a standard or explicitly configured path |
