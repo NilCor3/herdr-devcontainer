@@ -15,4 +15,5 @@ pub mod shell;
 pub mod stop;
 pub mod up;
 pub mod util;
+pub mod vscode;
 pub mod workdir;

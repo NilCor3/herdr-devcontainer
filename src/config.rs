@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::error::Error;
+use crate::vscode::SettingsPath;
 
 pub const DEFAULT_COMMAND: &str = "claude";
 pub const DEFAULT_UP_TIMEOUT_SECS: u64 = 300;
@@ -62,6 +63,11 @@ pub struct Config {
     /// Mark panes as a VS Code session, so closing the project's last VS Code
     /// window doesn't stop the container under them. See `exec::VSCODE_SESSION_VAR`.
     pub keep_container_running: bool,
+    /// VS Code's user settings, read when a pane starts a container: its
+    /// `dev.containers.defaultFeatures` and `dotfiles.*` become `up` flags.
+    pub vscode_settings: Option<SettingsPath>,
+    /// Clone a GitHub dotfiles repository from VS Code's settings over SSH.
+    pub dotfiles_over_ssh: bool,
     pub warnings: Vec<String>,
     repos: BTreeMap<PathBuf, RepoConfig>,
 }
@@ -77,6 +83,8 @@ impl Config {
             wait_for: None,
             wait_timeout_secs: DEFAULT_WAIT_TIMEOUT_SECS,
             keep_container_running: false,
+            vscode_settings: None,
+            dotfiles_over_ssh: false,
             warnings: Vec::new(),
             repos: BTreeMap::new(),
         }
@@ -223,6 +231,22 @@ pub fn parse(text: &str) -> Config {
                 None => cfg
                     .warnings
                     .push("`keep_container_running` must be true or false".into()),
+            },
+            "vscode_settings" => match &value {
+                toml::Value::Boolean(true) => cfg.vscode_settings = Some(SettingsPath::Default),
+                toml::Value::Boolean(false) => cfg.vscode_settings = None,
+                toml::Value::String(s) if !s.trim().is_empty() => {
+                    cfg.vscode_settings = Some(SettingsPath::Path(s.trim().to_string()))
+                }
+                _ => cfg
+                    .warnings
+                    .push("`vscode_settings` must be true, false or a path".into()),
+            },
+            "dotfiles_over_ssh" => match value.as_bool() {
+                Some(b) => cfg.dotfiles_over_ssh = b,
+                None => cfg
+                    .warnings
+                    .push("`dotfiles_over_ssh` must be true or false".into()),
             },
             "repos" => parse_repos(value, &mut cfg),
             other => cfg
@@ -416,6 +440,29 @@ mod tests {
         let cfg = parse("keep_container_running = \"yes\"\n");
         assert!(!cfg.keep_container_running);
         assert_eq!(cfg.warnings.len(), 1);
+    }
+
+    #[test]
+    fn vscode_settings_take_true_or_a_path_and_reject_the_rest() {
+        let cfg = parse("");
+        assert_eq!(cfg.vscode_settings, None);
+        assert!(!cfg.dotfiles_over_ssh);
+        let cfg = parse("vscode_settings = true\ndotfiles_over_ssh = true\n");
+        assert_eq!(cfg.vscode_settings, Some(SettingsPath::Default));
+        assert!(cfg.dotfiles_over_ssh);
+        assert_eq!(
+            parse("vscode_settings = \"~/s.json\"\n").vscode_settings,
+            Some(SettingsPath::Path("~/s.json".into()))
+        );
+        for bad in [
+            "vscode_settings = 1\n",
+            "vscode_settings = \" \"\n",
+            "dotfiles_over_ssh = \"y\"\n",
+        ] {
+            let cfg = parse(bad);
+            assert_eq!(cfg.vscode_settings, None, "{bad}");
+            assert_eq!(cfg.warnings.len(), 1, "{bad}");
+        }
     }
 
     #[test]

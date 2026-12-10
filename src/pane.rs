@@ -1,15 +1,45 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::discover::{self, Container};
 use crate::error::Error;
 use crate::exec::{self, Payload};
-use crate::{config, context, detect, lockfile, preflight, shell, up, workdir};
+use crate::{config, context, detect, lockfile, preflight, shell, up, vscode, workdir};
 
 /// Spec wrapper-flow step 4. `select_running` already refuses to choose between
 /// several running matches; here we only need its error, not its selection.
 pub fn check_unambiguous(containers: &[Container], repo_root: &Path) -> Result<(), Error> {
     discover::select_running(containers, repo_root).map(|_| ())
+}
+
+/// VS Code's Features and dotfiles first, then the configured `up_args`. Read
+/// on every start, so a change in VS Code applies to the next container. A
+/// settings file that can't be used only warns: the container still starts.
+fn up_args(cfg: &config::Config, repo_cfg: &config::RepoConfig) -> Vec<String> {
+    let configured = cfg.up_args(repo_cfg);
+    let Some(setting) = &cfg.vscode_settings else {
+        return configured;
+    };
+    if let Some(flag) = vscode::overlapping_flag(&configured) {
+        eprintln!("config: `up_args` sets {flag}, which `vscode_settings` already provides");
+    }
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from);
+    let Some(path) = setting.resolve(home.as_deref()) else {
+        eprintln!("config: `vscode_settings` ignored; HOME is not set");
+        return configured;
+    };
+    match vscode::up_args_from_file(&path, cfg.dotfiles_over_ssh) {
+        Ok(mut args) => {
+            args.extend(configured);
+            args
+        }
+        Err(e) => {
+            eprintln!("config: {e}; starting without VS Code's Features and dotfiles");
+            configured
+        }
+    }
 }
 
 pub fn run_pane(shell: bool) -> Result<(), Error> {
@@ -47,7 +77,7 @@ pub fn run_pane(shell: bool) -> Result<(), Error> {
             &devcontainer_bin,
             &repo_root,
             detection.config_arg.as_deref(),
-            &cfg.up_args(&repo_cfg),
+            &up_args(&cfg, &repo_cfg),
             Duration::from_secs(cfg.up_timeout_secs),
         )?
     };

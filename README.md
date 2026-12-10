@@ -224,6 +224,10 @@ up_timeout_secs = 300
 # Extra arguments appended to every `devcontainer up`.
 up_args = ["--log-level", "debug"]
 
+# Give started containers VS Code's default Features and dotfiles.
+vscode_settings = true
+dotfiles_over_ssh = true
+
 # Wait for personal setup (e.g. a dotfiles install) in a fresh container.
 wait_for = "~/.local/state/dotfiles-ready"
 wait_timeout_secs = 180
@@ -246,6 +250,8 @@ up_args = ["--mount", "type=bind,source=/data,target=/data"]   # appended after 
 | `shell` (global) | Shell (name or path) for every repo, used when the container has it (looked up on the user's PATH); otherwise the probed login shell. A repo's `shell` wins |
 | `up_timeout_secs` | Bring-up timeout in seconds; default `300` |
 | `up_args` (global) | Extra arguments appended to `devcontainer up` for every repository |
+| `vscode_settings` | `true` (VS Code's user `settings.json` for the OS) or a path (`~/` = home): read each time a pane starts a container, and its `dev.containers.defaultFeatures` and `dotfiles.repository`/`installCommand`/`targetPath` become `--additional-features` and `--dotfiles-*` before `up_args`. So the container gets the same personal setup as one VS Code starts, from the one list in VS Code. Comments and trailing commas are fine. A file that can't be read or parsed warns and the container starts without them. Default: off |
+| `dotfiles_over_ssh` | `true`: a GitHub `dotfiles.repository` (`owner/repo` or `https://github.com/…`) is cloned from `git@github.com:owner/repo.git`. VS Code clones with its forwarded credentials, which a container started here doesn't have, so a private repo needs SSH and an agent in the container. Default `false` |
 | `wait_for` | A file in the container (`~/` = the container user's home) that personal setup creates when done. If it is missing and the container started less than `wait_timeout_secs` ago, the pane prints "waiting for …" and waits for it before starting the shell; then starts anyway. Unset: no waiting |
 | `wait_timeout_secs` | How long after container start `wait_for` is waited for; default `180` |
 | `keep_container_running` | `true`: panes carry `VSCODE_REMOTE_CONTAINERS_SESSION=herdr-devcontainer`. VS Code stops a container ~10 s after its last window closes unless a process in it belongs to another VS Code session; with this, open panes count as one, so they (and agents in them) survive closing VS Code. Undocumented VS Code behaviour (Dev Containers 0.486), hence opt-in; default `false` |
@@ -266,6 +272,7 @@ Each entry is passed as-is, with no shell expansion.
 An `up_args` list that contains a non-string, an empty string, or one of `--workspace-folder`, `--config`, or `--id-label` is ignored as a whole with a warning.
 The reserved flags' camelCase aliases (`--workspaceFolder`, `--idLabel`) and `--flag=value` forms are rejected too.
 The plugin sets the first two itself, and `--id-label` would replace the labels it uses to find and stop the container.
+With `vscode_settings` on, `up_args` that also set `--additional-features` or `--dotfiles-*` get a warning: that is a second list to keep in step.
 
 Why `wait_for`: VS Code installs dotfiles *after* the container starts, and a pane that
 opens in that window starts a shell with the image's rc files (say, oh-my-zsh instead
