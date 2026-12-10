@@ -11,9 +11,34 @@ pub enum Payload {
 /// script `cd`s into it: no repository path is ever spliced into a shell string.
 pub const CWD_VAR: &str = "HERDR_DEVC_CWD";
 
-/// Run by `sh` inside the container before the real shell. A directory that is
-/// not visible there (a checkout outside the mount) is reported, not fatal.
+/// `wait_for` from the config: a file in the container (a leading `~/` means the
+/// container user's home) and how long after the container started to wait for
+/// it. Values travel as env vars, like the workdir.
+pub const WAIT_FOR_VAR: &str = "HERDR_DEVC_WAIT_FOR";
+pub const WAIT_SECS_VAR: &str = "HERDR_DEVC_WAIT_SECS";
+
+/// Run by `sh` inside the container before the real shell.
+///
+/// First the optional wait: personal setup in a new container (VS Code's dotfiles
+/// install) can still be running when a pane opens, and a shell started then
+/// loads the image's rc files instead. So, if the file is missing and the
+/// container (PID 1) started less than the configured seconds ago, wait for the
+/// rest of that window. An old container without the file never waits.
+///
+/// Then the `cd`. A directory that is not visible there (a checkout outside the
+/// mount) is reported, not fatal.
 pub const CD_SCRIPT: &str = concat!(
+    r#"f=${HERDR_DEVC_WAIT_FOR:-}; "#,
+    r#"if [ -n "$f" ]; then "#,
+    r#"case $f in "~/"*) f="$HOME/${f#??}";; esac; "#,
+    r#"now=$(date +%s); started=$(stat -c %Y /proc/1 2>/dev/null || echo "$now"); "#,
+    r#"left=$(( ${HERDR_DEVC_WAIT_SECS:-0} - (now - started) )); "#,
+    r#"if [ ! -e "$f" ] && [ "$left" -gt 0 ]; then "#,
+    r#"echo "waiting for $f (personal setup still running, up to ${left}s) ..." >&2; "#,
+    r#"while [ ! -e "$f" ] && [ "$left" -gt 0 ]; do sleep 1; left=$((left - 1)); done; "#,
+    r#"[ -e "$f" ] || echo "note: $f did not appear; starting anyway" >&2; "#,
+    r#"fi; "#,
+    r#"fi; "#,
     r#"cd -- "$HERDR_DEVC_CWD" 2>/dev/null || "#,
     r#"echo "note: $HERDR_DEVC_CWD is not available in the container; starting in $PWD" >&2; "#,
     r#"exec "$@""#
@@ -42,6 +67,8 @@ pub struct ExecSpec<'a> {
     /// The pane's COLORTERM, forwarded so truecolor themes keep working.
     pub colorterm: Option<&'a str>,
     pub env: &'a [String],
+    /// `wait_for` path and `wait_timeout_secs`; see [`CD_SCRIPT`].
+    pub wait_for: Option<(&'a str, u64)>,
     pub payload: &'a Payload,
 }
 
@@ -106,6 +133,10 @@ pub fn exec_argv(spec: &ExecSpec) -> Vec<String> {
     remote_env(&mut argv, format!("SHELL={}", spec.shell));
     if let Some(ct) = spec.colorterm.filter(|c| !c.is_empty()) {
         remote_env(&mut argv, format!("COLORTERM={ct}"));
+    }
+    if let Some((path, secs)) = spec.wait_for {
+        remote_env(&mut argv, format!("{WAIT_FOR_VAR}={path}"));
+        remote_env(&mut argv, format!("{WAIT_SECS_VAR}={secs}"));
     }
     // After the defaults, so a repository's `env` can override TERM/COLORTERM.
     for assignment in spec.env {
@@ -184,8 +215,80 @@ mod tests {
             shell,
             colorterm: None,
             env: NO_ENV,
+            wait_for: None,
             payload,
         }
+    }
+
+    #[test]
+    fn wait_for_travels_as_env_values_only_when_configured() {
+        let argv = exec_argv(&ExecSpec {
+            wait_for: Some(("~/.local/state/ready", 180)),
+            ..spec("/w", "sh", &Payload::Shell)
+        });
+        let envs = remote_envs(&argv);
+        assert!(envs.contains(&"HERDR_DEVC_WAIT_FOR=~/.local/state/ready"));
+        assert!(envs.contains(&"HERDR_DEVC_WAIT_SECS=180"));
+        assert!(!CD_SCRIPT.contains(".local/state"));
+
+        let argv = exec_argv(&spec("/w", "sh", &Payload::Shell));
+        assert!(!remote_envs(&argv)
+            .iter()
+            .any(|e| e.starts_with("HERDR_DEVC_WAIT")));
+    }
+
+    /// Runs CD_SCRIPT with a local `sh`, as the container would, and reports
+    /// how long it took and what it printed. `/proc/1` decides the container's
+    /// age, so this only runs where that exists (Linux, i.e. CI).
+    #[cfg(target_os = "linux")]
+    fn run_script(wait_for: &str, secs: u64) -> (std::time::Duration, String) {
+        let start = std::time::Instant::now();
+        let out = std::process::Command::new("sh")
+            .args(["-c", CD_SCRIPT, "sh", "true"])
+            .env(CWD_VAR, "/")
+            .env(WAIT_FOR_VAR, wait_for)
+            .env(WAIT_SECS_VAR, secs.to_string())
+            .output()
+            .unwrap();
+        (
+            start.elapsed(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_existing_file_or_an_old_container_never_waits() {
+        // /proc/1 started long ago on any CI runner, so a 1 s window has passed.
+        let (took, err) = run_script("/nonexistent/ready", 1);
+        assert!(took.as_secs() < 1 && err.is_empty(), "{took:?} {err}");
+        let (took, err) = run_script("/", 10_000_000);
+        assert!(took.as_secs() < 1 && err.is_empty(), "{took:?} {err}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_missing_file_in_a_young_container_waits_then_starts_anyway() {
+        // An enormous window makes any PID 1 "young"; the loop still ends
+        // because `left` counts down from the window, so cap it via the file
+        // appearing: create it from a background job after ~1 s.
+        let dir = std::env::temp_dir().join(format!("herdr-devc-wait-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ready = dir.join("ready");
+        let _ = std::fs::remove_file(&ready);
+        let touch = std::process::Command::new("sh")
+            .args(["-c", "sleep 1; touch \"$1\"", "sh"])
+            .arg(&ready)
+            .spawn()
+            .unwrap();
+        let (took, err) = run_script(ready.to_str().unwrap(), 10_000_000);
+        drop(touch);
+        assert!(
+            took.as_millis() >= 900,
+            "returned before the file appeared: {took:?}"
+        );
+        assert!(err.contains("waiting for"), "{err}");
+        assert!(!err.contains("did not appear"), "{err}");
     }
 
     /// The values that follow each `--remote-env`.

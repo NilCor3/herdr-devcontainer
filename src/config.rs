@@ -5,6 +5,7 @@ use crate::error::Error;
 
 pub const DEFAULT_COMMAND: &str = "claude";
 pub const DEFAULT_UP_TIMEOUT_SECS: u64 = 300;
+pub const DEFAULT_WAIT_TIMEOUT_SECS: u64 = 180;
 
 const RESERVED_UP_FLAGS: &[&str] = &["--workspace-folder", "--config", "--id-label"];
 
@@ -52,6 +53,12 @@ pub struct Config {
     pub host_shell: Option<String>,
     pub up_timeout_secs: u64,
     pub up_args: Vec<String>,
+    /// A file in the container (`~/` = the container user's home) that personal
+    /// setup creates when done, such as a dotfiles install script. Panes in a
+    /// container younger than `wait_timeout_secs` wait for it before starting
+    /// the shell. Unset: no waiting.
+    pub wait_for: Option<String>,
+    pub wait_timeout_secs: u64,
     pub warnings: Vec<String>,
     repos: BTreeMap<PathBuf, RepoConfig>,
 }
@@ -64,6 +71,8 @@ impl Config {
             host_shell: None,
             up_timeout_secs: DEFAULT_UP_TIMEOUT_SECS,
             up_args: Vec::new(),
+            wait_for: None,
+            wait_timeout_secs: DEFAULT_WAIT_TIMEOUT_SECS,
             warnings: Vec::new(),
             repos: BTreeMap::new(),
         }
@@ -193,6 +202,18 @@ pub fn parse(text: &str) -> Config {
                     cfg.up_args = args;
                 }
             }
+            "wait_for" => match value.as_str() {
+                Some(s) if !s.trim().is_empty() => cfg.wait_for = Some(s.trim().to_string()),
+                _ => cfg
+                    .warnings
+                    .push("`wait_for` must be a non-empty string".into()),
+            },
+            "wait_timeout_secs" => match value.as_integer() {
+                Some(n) if n > 0 => cfg.wait_timeout_secs = n as u64,
+                _ => cfg
+                    .warnings
+                    .push("`wait_timeout_secs` must be a positive integer".into()),
+            },
             "repos" => parse_repos(value, &mut cfg),
             other => cfg
                 .warnings
@@ -359,6 +380,23 @@ mod tests {
         let rc = cfg.repo(Path::new("/x/repo"));
         assert_eq!(rc.enabled, Enabled::False);
         assert_eq!(rc.config.as_deref(), Some(".devcontainer/alt.json"));
+    }
+
+    #[test]
+    fn wait_for_parses_with_a_default_timeout_and_bad_values_warn() {
+        let cfg = parse("");
+        assert_eq!(cfg.wait_for, None);
+        assert_eq!(cfg.wait_timeout_secs, DEFAULT_WAIT_TIMEOUT_SECS);
+
+        let cfg = parse("wait_for = \"~/.local/state/ready\"\nwait_timeout_secs = 60\n");
+        assert_eq!(cfg.wait_for.as_deref(), Some("~/.local/state/ready"));
+        assert_eq!(cfg.wait_timeout_secs, 60);
+        assert!(cfg.warnings.is_empty());
+
+        let cfg = parse("wait_for = \"\"\nwait_timeout_secs = 0\n");
+        assert_eq!(cfg.wait_for, None);
+        assert_eq!(cfg.wait_timeout_secs, DEFAULT_WAIT_TIMEOUT_SECS);
+        assert_eq!(cfg.warnings.len(), 2);
     }
 
     #[test]

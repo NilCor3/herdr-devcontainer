@@ -224,6 +224,10 @@ up_timeout_secs = 300
 # Extra arguments appended to every `devcontainer up`.
 up_args = ["--log-level", "debug"]
 
+# Wait for personal setup (e.g. a dotfiles install) in a fresh container.
+wait_for = "~/.local/state/dotfiles-ready"
+wait_timeout_secs = 180
+
 [repos."/home/you/workspace/foo"]
 enabled = "auto"                                 # "auto" (default) | "true" | "false"
 config = ".devcontainer/alt/devcontainer.json"   # repo-relative
@@ -239,6 +243,8 @@ up_args = ["--mount", "type=bind,source=/data,target=/data"]   # appended after 
 | `shell` (global) | Shell (name or path) for every repo, used when the container has it (looked up on the user's PATH); otherwise the probed login shell. A repo's `shell` wins |
 | `up_timeout_secs` | Bring-up timeout in seconds; default `300` |
 | `up_args` (global) | Extra arguments appended to `devcontainer up` for every repository |
+| `wait_for` | A file in the container (`~/` = the container user's home) that personal setup creates when done. If it is missing and the container started less than `wait_timeout_secs` ago, the pane prints "waiting for …" and waits for it before starting the shell; then starts anyway. Unset: no waiting |
+| `wait_timeout_secs` | How long after container start `wait_for` is waited for; default `180` |
 | `enabled = "auto"` | Require a Dev Container config at a standard or explicitly configured path |
 | `enabled = "true"` | Skip detection entirely and let `devcontainer up` decide what is valid |
 | `enabled = "false"` | Refuse to open container panes for that repository |
@@ -256,6 +262,13 @@ Each entry is passed as-is, with no shell expansion.
 An `up_args` list that contains a non-string, an empty string, or one of `--workspace-folder`, `--config`, or `--id-label` is ignored as a whole with a warning.
 The reserved flags' camelCase aliases (`--workspaceFolder`, `--idLabel`) and `--flag=value` forms are rejected too.
 The plugin sets the first two itself, and `--id-label` would replace the labels it uses to find and stop the container.
+
+Why `wait_for`: VS Code installs dotfiles *after* the container starts, and a pane that
+opens in that window starts a shell with the image's rc files (say, oh-my-zsh instead
+of yours), with nothing to tell you. VS Code's own `.dotfilesMarker` is written when the
+install starts, so it can't serve as a "done" signal; have your install script create
+the file as its last step (e.g. from an `EXIT` trap). The container's age comes from
+`/proc/1`, so an older container without the file never waits.
 
 Under `auto`, detection checks, in order:
 

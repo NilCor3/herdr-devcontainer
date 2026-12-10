@@ -105,6 +105,10 @@ pub fn run_pane(shell: bool) -> Result<(), Error> {
         shell: &exec_shell,
         colorterm: colorterm.as_deref(),
         env: &repo_cfg.env,
+        wait_for: cfg
+            .wait_for
+            .as_deref()
+            .map(|path| (path, cfg.wait_timeout_secs)),
         payload: &payload,
     });
     let agent = exec::agent_name(&payload);

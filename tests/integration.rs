@@ -325,6 +325,7 @@ fn bring_up_exec_and_stop_roundtrip() {
         shell: &exec_shell,
         colorterm: None,
         env: &["ALIVE_MARKER=yes".to_string()],
+        wait_for: None,
         payload: &payload,
     });
     let out = Command::new(&argv[0]).args(&argv[1..]).output().unwrap();
