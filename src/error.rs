@@ -33,6 +33,8 @@ pub enum Error {
     ContainersNotStopped { names: Vec<String>, detail: String },
     #[error("docker command failed: {detail}")]
     DockerCommandFailed { detail: String },
+    #[error("{cwd} is not in the dev container of {repo_root}")]
+    NotInContainer { cwd: String, repo_root: String },
     #[error("{0}")]
     Other(String),
     #[error("{0}")]
@@ -70,6 +72,9 @@ impl Error {
             Error::ContainersNotStopped { .. } => {
                 Some("stop them with `docker stop <name>`, or retry once docker is reachable")
             }
+            Error::NotInContainer { .. } => Some(
+                "the container only has the repo and folders mounted at their host path. In a project folder (<project>/<repo>), a container built before that layout lacks the project mount: rebuild it with `herdr-devc up --rebuild` (prefix+s → Rebuild container)",
+            ),
             _ => None,
         }
     }

@@ -182,6 +182,32 @@ pub fn list(repo_root: &Path, config_files: &[PathBuf]) -> Result<Vec<Container>
     Ok(dedupe_by_id(all))
 }
 
+/// The container's bind mounts that sit at their host path (see
+/// `workdir::parse_same_path_mounts`). Empty when docker can't answer: panes
+/// then use the `/workspaces` mapping, which always works for the repo itself.
+pub fn same_path_mounts(container_id: &str) -> Vec<PathBuf> {
+    let argv: Vec<String> = [
+        "docker",
+        "inspect",
+        "--format",
+        "{{json .Mounts}}",
+        container_id,
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    match run(
+        &argv,
+        Duration::from_secs(PS_TIMEOUT_SECS),
+        StderrMode::Capture,
+    ) {
+        Ok(res) if res.exit_code == Some(0) && !res.stdout_incomplete => {
+            crate::workdir::parse_same_path_mounts(&res.stdout)
+        }
+        _ => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

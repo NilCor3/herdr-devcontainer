@@ -3,9 +3,10 @@
 > **Fork of [gambtho/herdr-devcontainer](https://github.com/gambtho/herdr-devcontainer)** (v0.2.1) with:
 > macOS support; entering containers with `devcontainer exec` (remoteUser and the merged
 > `remoteEnv` as in VS Code, `TERM=xterm-256color`, `COLORTERM`, `SHELL`); `HERDR_AGENT` on
-> agent panes so herdr shows their status; sibling worktrees mapped into the project's
-> container when it mounts their parent at the same path; global `shell` and
-> `host_shell` settings; `default-shell` for herdr's `default_shell`; `herdr-devc up`;
+> agent panes so herdr shows their status; a project-folder layout whose worktrees
+> are mounted into the repo's container, and panes at the host path wherever it is
+> mounted; global `shell` and
+> `host_shell` settings; `default-shell` for herdr's `default_shell`; `herdr-devc up [--rebuild]`;
 > and Features and dotfiles read from VS Code's settings. The rest of this
 > README is upstream's, updated where these changes apply.
 
@@ -183,8 +184,11 @@ milliseconds).
 ## Starting the container without a pane
 
 `herdr-devc up`, run in a repository, brings its Dev Container up the same way a
-pane does (same lock, same `up_args` and VS Code settings) and exits. For
-scripts that want the container ready before anything opens.
+pane does (same lock, same `up_args`, VS Code settings and project-folder mount)
+and exits. For scripts that want the container ready before anything opens, such
+as opening VS Code on it. `herdr-devc up --rebuild` removes the existing
+container first (`--remove-existing-container`), so changed mounts and Features
+apply; volumes are kept.
 
 ## Keybindings
 
@@ -327,21 +331,34 @@ renders a path.
 
 That also defines the main limitation:
 
-> A linked worktree checked out **outside** the main repository directory is not
-> automatically mounted inside the main repository's container. When the current
-> directory cannot be mapped under the repository root, the pane starts at the
-> container's workspace root and prints a notice rather than pretending the
-> external checkout is available inside the container.
+> A linked worktree is only in the container when it is under one of its mounts.
+> When the current directory isn't, the pane refuses (`... is not in the dev
+> container of ...`) instead of starting in the main checkout, where an agent
+> would edit the wrong branch. Through `default-shell` that becomes a host shell
+> with a note.
 
-Keep worktrees **inside** the repository instead (for example `<repo>/.worktrees/<branch>`,
-listed in `.git/info/exclude`): they are then under the container's mount. Git in
-them also needs the repository at its host path in the container, because a
-worktree's `.git` file holds the absolute host path of the repository's `.git`;
-a Feature that bind-mounts `${localWorkspaceFolder}` at `${localWorkspaceFolder}`
-provides it (for example
+Two layouts put worktrees in the container:
+
+- **Project folder:** the main checkout in a folder of the same name,
+  `<project>/<repo>`, and worktrees beside it (`<project>/<repo>-<branch>`). The
+  plugin then adds `--mount type=bind,source=<project>,target=<project>` to
+  `devcontainer up`, so every checkout is in the container at its host path. Only
+  that folder is mounted; the name check keeps a repo's parent (say `~/source`)
+  from ever being mounted by accident. Mounts apply when the container is created:
+  run `herdr-devc up --rebuild` once for a container made before.
+- **Inside the repository** (for example `<repo>/.worktrees/<branch>`, listed in
+  `.git/info/exclude`): under the default workspace mount.
+
+Either way git needs the repository at its host path in the container, because a
+worktree's `.git` file holds the absolute host path of the repository's `.git`.
+The project mount provides it; for the second layout a Feature that bind-mounts
+`${localWorkspaceFolder}` at `${localWorkspaceFolder}` does (for example
 [host-path](https://github.com/NilCor3/devcontainer-features/tree/main/src/host-path)).
 
-For a current directory underneath the main repository root, the relative host
+**Working directory.** When the container has a bind mount at its own host path
+(source equal to target, read with `docker inspect`) that holds the current
+directory, the pane starts at that same path, so paths inside and outside agree.
+Otherwise, for a current directory underneath the main repository root, the relative host
 path is appended to the container's `remoteWorkspaceFolder` and used as the
 `docker exec` working directory. That directory comes from Herdr's invocation
 context (the focused pane, then the workspace), not from the wrapper's own

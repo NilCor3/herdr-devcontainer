@@ -133,9 +133,30 @@ fn main_worktree_root(dir: &Path) -> Option<PathBuf> {
     Path::new(first).canonicalize().ok()
 }
 
+/// The project folder when the main checkout uses the project-folder layout:
+/// `<project>/<repo>` with the same name, and worktrees beside it as
+/// `<project>/<repo>-<branch>`. A plain name check, so a repo never gets its
+/// parent mounted by accident (that would expose every sibling repo).
+pub fn project_folder(repo_root: &Path) -> Option<PathBuf> {
+    let parent = repo_root.parent()?;
+    let same = repo_root.file_name().is_some() && parent.file_name() == repo_root.file_name();
+    same.then(|| parent.to_path_buf())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_folder_needs_the_same_name_one_level_up() {
+        assert_eq!(
+            project_folder(Path::new("/u/dev/rentals/rentals")),
+            Some(PathBuf::from("/u/dev/rentals"))
+        );
+        assert_eq!(project_folder(Path::new("/u/dev/learn/rentals")), None);
+        assert_eq!(project_folder(Path::new("/rentals")), None);
+        assert_eq!(project_folder(Path::new("/")), None);
+    }
     use std::path::Path;
     use std::process::Command;
 

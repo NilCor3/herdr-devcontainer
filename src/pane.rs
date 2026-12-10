@@ -53,11 +53,33 @@ struct Ready {
     up_result: up::UpResult,
 }
 
+/// Extra `devcontainer up` flags that come from the repo's layout and the
+/// caller, not from config. A project folder (`<project>/<repo>`) is mounted at
+/// its host path so the worktrees beside the main checkout are in the
+/// container too. Mounts only apply when the container is created.
+fn layout_args(repo_root: &Path, rebuild: bool) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(project) = context::project_folder(repo_root) {
+        let p = project.display().to_string();
+        // The CLI splits --mount on commas; such a path can't be expressed.
+        if p.contains(',') {
+            eprintln!("note: {p} contains a comma; its worktrees won't be mounted");
+        } else {
+            args.push("--mount".to_string());
+            args.push(format!("type=bind,source={p},target={p}"));
+        }
+    }
+    if rebuild {
+        args.push("--remove-existing-container".to_string());
+    }
+    args
+}
+
 /// Resolves the repo from herdr's context (else the process cwd) and runs
 /// `devcontainer up` on its main checkout. Every worktree shares that one
-/// container: worktrees live inside the repo (`.worktrees/`), so they are
-/// always under its mount.
-fn bring_up_repo() -> Result<Ready, Error> {
+/// container: worktrees live in the repo (`.worktrees/`) or beside it in its
+/// project folder, which is mounted too.
+fn bring_up_repo(rebuild: bool) -> Result<Ready, Error> {
     let cfg = config::load()?;
     for warning in &cfg.warnings {
         eprintln!("config: {warning}");
@@ -78,13 +100,15 @@ fn bring_up_repo() -> Result<Ready, Error> {
     let config_files = detection.discovery_config_files(&repo_root);
     check_unambiguous(&discover::list(&repo_root, &config_files)?, &repo_root)?;
 
+    let mut args = up_args(&cfg, &repo_cfg);
+    args.extend(layout_args(&repo_root, rebuild));
     let up_result = {
         let _lock = lockfile::acquire(&repo_root)?;
         up::bring_up(
             &devcontainer_bin,
             &repo_root,
             detection.config_arg.as_deref(),
-            &up_args(&cfg, &repo_cfg),
+            &args,
             Duration::from_secs(cfg.up_timeout_secs),
         )?
     };
@@ -99,11 +123,12 @@ fn bring_up_repo() -> Result<Ready, Error> {
     })
 }
 
-/// `herdr-devc up`: start the repo's container and exit, so the first pane
-/// opened later doesn't wait for the build (the project picker runs this in
-/// the background).
-pub fn run_up() -> Result<(), Error> {
-    let ready = bring_up_repo()?;
+/// `herdr-devc up [--rebuild]`: start the repo's container and exit, for
+/// scripts that want it ready before anything attaches (open-code.sh).
+/// `--rebuild` removes the existing container first, so new mounts and
+/// Features apply; volumes such as personal-state are kept.
+pub fn run_up(rebuild: bool) -> Result<(), Error> {
+    let ready = bring_up_repo(rebuild)?;
     eprintln!(
         "dev container ready for {} ({})",
         ready.repo_root.display(),
@@ -125,7 +150,7 @@ pub fn run_pane(shell: bool) -> Result<(), Error> {
         detection,
         devcontainer_bin,
         up_result,
-    } = bring_up_repo()?;
+    } = bring_up_repo(false)?;
 
     if let Some(unresolved) = &cwd.unresolved {
         eprintln!(
@@ -133,12 +158,20 @@ pub fn run_pane(shell: bool) -> Result<(), Error> {
             cwd.path.display()
         );
     }
-    let wd = workdir::map_workdir(&repo_root, &cwd.path, &up_result.remote_workspace_folder);
+    let mounts = discover::same_path_mounts(&up_result.container_id);
+    let wd = workdir::map_workdir(
+        &repo_root,
+        &cwd.path,
+        &up_result.remote_workspace_folder,
+        &mounts,
+    );
+    // Never fall back to the main checkout: an agent there would edit the
+    // wrong branch. default-shell turns this into a host shell with a note.
     if wd.outside_repo {
-        eprintln!(
-            "note: current directory is not under {}; starting at the container workspace root",
-            repo_root.display()
-        );
+        return Err(Error::NotInContainer {
+            cwd: cwd.path.display().to_string(),
+            repo_root: repo_root.display().to_string(),
+        });
     }
 
     let payload = if shell {
@@ -214,6 +247,31 @@ mod tests {
         let err = check_unambiguous(&[c("a", "running"), c("b", "running")], Path::new("/r"))
             .unwrap_err();
         assert!(matches!(err, Error::MultipleRunningContainers { .. }));
+    }
+
+    #[test]
+    fn a_project_folder_is_mounted_at_its_own_path() {
+        assert_eq!(
+            layout_args(Path::new("/u/dev/rentals/rentals"), false),
+            vec![
+                "--mount",
+                "type=bind,source=/u/dev/rentals,target=/u/dev/rentals"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_plain_repo_gets_no_mount_and_rebuild_removes_the_container() {
+        assert!(layout_args(Path::new("/u/dev/learn/rentals"), false).is_empty());
+        assert_eq!(
+            layout_args(Path::new("/u/dev/learn/rentals"), true),
+            vec!["--remove-existing-container"]
+        );
+    }
+
+    #[test]
+    fn a_comma_in_the_project_path_skips_the_mount() {
+        assert!(layout_args(Path::new("/u/a,b/x/x"), false).is_empty());
     }
 
     #[test]
