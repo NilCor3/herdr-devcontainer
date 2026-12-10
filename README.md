@@ -228,6 +228,9 @@ up_args = ["--log-level", "debug"]
 wait_for = "~/.local/state/dotfiles-ready"
 wait_timeout_secs = 180
 
+# Don't let closing VS Code stop the container under open panes.
+keep_container_running = true
+
 [repos."/home/you/workspace/foo"]
 enabled = "auto"                                 # "auto" (default) | "true" | "false"
 config = ".devcontainer/alt/devcontainer.json"   # repo-relative
@@ -245,6 +248,7 @@ up_args = ["--mount", "type=bind,source=/data,target=/data"]   # appended after 
 | `up_args` (global) | Extra arguments appended to `devcontainer up` for every repository |
 | `wait_for` | A file in the container (`~/` = the container user's home) that personal setup creates when done. If it is missing and the container started less than `wait_timeout_secs` ago, the pane prints "waiting for …" and waits for it before starting the shell; then starts anyway. Unset: no waiting |
 | `wait_timeout_secs` | How long after container start `wait_for` is waited for; default `180` |
+| `keep_container_running` | `true`: panes carry `VSCODE_REMOTE_CONTAINERS_SESSION=herdr-devcontainer`. VS Code stops a container ~10 s after its last window closes unless a process in it belongs to another VS Code session; with this, open panes count as one, so they (and agents in them) survive closing VS Code. Undocumented VS Code behaviour (Dev Containers 0.486), hence opt-in; default `false` |
 | `enabled = "auto"` | Require a Dev Container config at a standard or explicitly configured path |
 | `enabled = "true"` | Skip detection entirely and let `devcontainer up` decide what is valid |
 | `enabled = "false"` | Refuse to open container panes for that repository |
