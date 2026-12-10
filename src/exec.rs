@@ -17,6 +17,16 @@ pub const CWD_VAR: &str = "HERDR_DEVC_CWD";
 pub const WAIT_FOR_VAR: &str = "HERDR_DEVC_WAIT_FOR";
 pub const WAIT_SECS_VAR: &str = "HERDR_DEVC_WAIT_SECS";
 
+/// VS Code stops a container ~10 s after the project's last window closes
+/// (`shutdownAction: stopContainer`), killing every pane in it. Its shutdown
+/// monitor first lists the container's processes and skips the stop when one
+/// carries this variable with a session id other than the closing window's
+/// (remote-containers `dist/shutdown/shutdownMonitorProcess.js`, 0.486). Panes
+/// that carry it therefore keep the container running while they're open.
+/// Undocumented VS Code behaviour: opt-in via `keep_container_running`.
+pub const VSCODE_SESSION_VAR: &str = "VSCODE_REMOTE_CONTAINERS_SESSION";
+pub const VSCODE_SESSION_ID: &str = "herdr-devcontainer";
+
 /// Run by `sh` inside the container before the real shell.
 ///
 /// First the optional wait: personal setup in a new container (VS Code's dotfiles
@@ -69,6 +79,8 @@ pub struct ExecSpec<'a> {
     pub env: &'a [String],
     /// `wait_for` path and `wait_timeout_secs`; see [`CD_SCRIPT`].
     pub wait_for: Option<(&'a str, u64)>,
+    /// Mark the pane as a VS Code session; see [`VSCODE_SESSION_VAR`].
+    pub vscode_session: bool,
     pub payload: &'a Payload,
 }
 
@@ -137,6 +149,12 @@ pub fn exec_argv(spec: &ExecSpec) -> Vec<String> {
     if let Some((path, secs)) = spec.wait_for {
         remote_env(&mut argv, format!("{WAIT_FOR_VAR}={path}"));
         remote_env(&mut argv, format!("{WAIT_SECS_VAR}={secs}"));
+    }
+    if spec.vscode_session {
+        remote_env(
+            &mut argv,
+            format!("{VSCODE_SESSION_VAR}={VSCODE_SESSION_ID}"),
+        );
     }
     // After the defaults, so a repository's `env` can override TERM/COLORTERM.
     for assignment in spec.env {
@@ -216,8 +234,20 @@ mod tests {
             colorterm: None,
             env: NO_ENV,
             wait_for: None,
+            vscode_session: false,
             payload,
         }
+    }
+
+    #[test]
+    fn the_vscode_session_marker_is_set_only_when_asked() {
+        let argv = exec_argv(&ExecSpec {
+            vscode_session: true,
+            ..spec("/w", "sh", &Payload::Shell)
+        });
+        assert!(remote_envs(&argv).contains(&"VSCODE_REMOTE_CONTAINERS_SESSION=herdr-devcontainer"));
+        let argv = exec_argv(&spec("/w", "sh", &Payload::Shell));
+        assert!(!remote_envs(&argv).iter().any(|e| e.starts_with("VSCODE_")));
     }
 
     #[test]

@@ -59,6 +59,9 @@ pub struct Config {
     /// the shell. Unset: no waiting.
     pub wait_for: Option<String>,
     pub wait_timeout_secs: u64,
+    /// Mark panes as a VS Code session, so closing the project's last VS Code
+    /// window doesn't stop the container under them. See `exec::VSCODE_SESSION_VAR`.
+    pub keep_container_running: bool,
     pub warnings: Vec<String>,
     repos: BTreeMap<PathBuf, RepoConfig>,
 }
@@ -73,6 +76,7 @@ impl Config {
             up_args: Vec::new(),
             wait_for: None,
             wait_timeout_secs: DEFAULT_WAIT_TIMEOUT_SECS,
+            keep_container_running: false,
             warnings: Vec::new(),
             repos: BTreeMap::new(),
         }
@@ -213,6 +217,12 @@ pub fn parse(text: &str) -> Config {
                 _ => cfg
                     .warnings
                     .push("`wait_timeout_secs` must be a positive integer".into()),
+            },
+            "keep_container_running" => match value.as_bool() {
+                Some(b) => cfg.keep_container_running = b,
+                None => cfg
+                    .warnings
+                    .push("`keep_container_running` must be true or false".into()),
             },
             "repos" => parse_repos(value, &mut cfg),
             other => cfg
@@ -397,6 +407,15 @@ mod tests {
         assert_eq!(cfg.wait_for, None);
         assert_eq!(cfg.wait_timeout_secs, DEFAULT_WAIT_TIMEOUT_SECS);
         assert_eq!(cfg.warnings.len(), 2);
+    }
+
+    #[test]
+    fn keep_container_running_defaults_off_and_rejects_non_bools() {
+        assert!(!parse("").keep_container_running);
+        assert!(parse("keep_container_running = true\n").keep_container_running);
+        let cfg = parse("keep_container_running = \"yes\"\n");
+        assert!(!cfg.keep_container_running);
+        assert_eq!(cfg.warnings.len(), 1);
     }
 
     #[test]

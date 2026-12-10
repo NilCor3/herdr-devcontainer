@@ -109,6 +109,7 @@ pub fn run_pane(shell: bool) -> Result<(), Error> {
             .wait_for
             .as_deref()
             .map(|path| (path, cfg.wait_timeout_secs)),
+        vscode_session: cfg.keep_container_running,
         payload: &payload,
     });
     let agent = exec::agent_name(&payload);

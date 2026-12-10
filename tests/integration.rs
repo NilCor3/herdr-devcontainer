@@ -326,6 +326,7 @@ fn bring_up_exec_and_stop_roundtrip() {
         colorterm: None,
         env: &["ALIVE_MARKER=yes".to_string()],
         wait_for: None,
+        vscode_session: false,
         payload: &payload,
     });
     let out = Command::new(&argv[0]).args(&argv[1..]).output().unwrap();
