@@ -13,11 +13,12 @@ fn main() {
             result
         }
         Some("open") => open::run_open(args.get(1).map(String::as_str)),
+        Some("up") => pane::run_up(),
         // Never returns, and never holds: it always ends in some shell.
         Some("default-shell") => default_shell::run(&args[1..]),
         _ => {
             eprintln!(
-                "usage: herdr-devc <pane [--shell] | stop | open <entrypoint> | default-shell [shell args]>"
+                "usage: herdr-devc <pane [--shell] | up | stop | open <entrypoint> | default-shell [shell args]>"
             );
             std::process::exit(2);
         }

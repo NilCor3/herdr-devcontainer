@@ -42,7 +42,22 @@ fn up_args(cfg: &config::Config, repo_cfg: &config::RepoConfig) -> Vec<String> {
     }
 }
 
-pub fn run_pane(shell: bool) -> Result<(), Error> {
+/// The repo's container, running, with everything a pane needs to enter it.
+struct Ready {
+    cfg: config::Config,
+    repo_cfg: config::RepoConfig,
+    repo_root: PathBuf,
+    cwd: context::PaneCwd,
+    detection: detect::Detection,
+    devcontainer_bin: PathBuf,
+    up_result: up::UpResult,
+}
+
+/// Resolves the repo from herdr's context (else the process cwd) and runs
+/// `devcontainer up` on its main checkout. Every worktree shares that one
+/// container: worktrees live inside the repo (`.worktrees/`), so they are
+/// always under its mount.
+fn bring_up_repo() -> Result<Ready, Error> {
     let cfg = config::load()?;
     for warning in &cfg.warnings {
         eprintln!("config: {warning}");
@@ -50,17 +65,9 @@ pub fn run_pane(shell: bool) -> Result<(), Error> {
 
     let ctx = context::load_context();
     let process_cwd = std::env::current_dir()?;
-    let main_root = context::resolve_repo_root(&ctx, &process_cwd)?;
+    let repo_root = context::resolve_repo_root(&ctx, &process_cwd)?;
     let cwd = context::pane_cwd(&ctx, &process_cwd);
-    // Repo settings stay keyed on the main checkout, also for an opted-in worktree.
-    let repo_cfg = cfg.repo(&main_root);
-    let repo_root = match worktree_with_own_container(&main_root, &cwd.path) {
-        Some(checkout) => {
-            eprintln!("note: using the dev container of {}", checkout.display());
-            checkout
-        }
-        None => main_root,
-    };
+    let repo_cfg = cfg.repo(&repo_root);
     let detection = detect::detect(&repo_root, &repo_cfg)?;
 
     let path_var = std::env::var("PATH").unwrap_or_default();
@@ -81,6 +88,44 @@ pub fn run_pane(shell: bool) -> Result<(), Error> {
             Duration::from_secs(cfg.up_timeout_secs),
         )?
     };
+    Ok(Ready {
+        cfg,
+        repo_cfg,
+        repo_root,
+        cwd,
+        detection,
+        devcontainer_bin,
+        up_result,
+    })
+}
+
+/// `herdr-devc up`: start the repo's container and exit, so the first pane
+/// opened later doesn't wait for the build (the project picker runs this in
+/// the background).
+pub fn run_up() -> Result<(), Error> {
+    let ready = bring_up_repo()?;
+    eprintln!(
+        "dev container ready for {} ({})",
+        ready.repo_root.display(),
+        ready
+            .up_result
+            .container_id
+            .get(..12)
+            .unwrap_or(&ready.up_result.container_id)
+    );
+    Ok(())
+}
+
+pub fn run_pane(shell: bool) -> Result<(), Error> {
+    let Ready {
+        cfg,
+        repo_cfg,
+        repo_root,
+        cwd,
+        detection,
+        devcontainer_bin,
+        up_result,
+    } = bring_up_repo()?;
 
     if let Some(unresolved) = &cwd.unresolved {
         eprintln!(
@@ -145,22 +190,6 @@ pub fn run_pane(shell: bool) -> Result<(), Error> {
     let agent = exec::agent_name(&payload);
     // exec_into replaces the process; reaching the line below means it failed.
     Err(Error::Io(exec::exec_into(&argv, agent.as_deref())))
-}
-
-/// Per-worktree opt-in: a linked worktree that has its own running dev
-/// container (opened with "Reopen in Container" on that folder, which labels it
-/// with the worktree path) uses it. Every other worktree shares the main
-/// checkout's container.
-fn worktree_with_own_container(main_root: &Path, cwd: &Path) -> Option<std::path::PathBuf> {
-    let checkout = context::checkout_root(cwd)?;
-    if checkout == main_root {
-        return None;
-    }
-    let containers = discover::list(&checkout, &detect::config_candidates(&checkout, None)).ok()?;
-    containers
-        .iter()
-        .any(|c| c.state == "running")
-        .then_some(checkout)
 }
 
 #[cfg(test)]

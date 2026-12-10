@@ -4,8 +4,9 @@
 > macOS support; entering containers with `devcontainer exec` (remoteUser and the merged
 > `remoteEnv` as in VS Code, `TERM=xterm-256color`, `COLORTERM`, `SHELL`); `HERDR_AGENT` on
 > agent panes so herdr shows their status; sibling worktrees mapped into the project's
-> container and a worktree's own container preferred when it runs; global `shell` and
-> `host_shell` settings; and `default-shell` for herdr's `default_shell`. The rest of this
+> container when it mounts their parent at the same path; global `shell` and
+> `host_shell` settings; `default-shell` for herdr's `default_shell`; `herdr-devc up`;
+> and Features and dotfiles read from VS Code's settings. The rest of this
 > README is upstream's, updated where these changes apply.
 
 <p align="center">
@@ -179,6 +180,12 @@ and any failure prints a note and falls back to the host shell, so a pane is
 never left broken. The check outside projects is a file lookup (tens of
 milliseconds).
 
+## Starting the container without a pane
+
+`herdr-devc up`, run in a repository, brings its Dev Container up the same way a
+pane does (same lock, same `up_args` and VS Code settings) and exits. For
+scripts that want the container ready before anything opens.
+
 ## Keybindings
 
 Bind the fully qualified action id (`<plugin id>.<action id>`):
@@ -325,6 +332,14 @@ That also defines the main limitation:
 > directory cannot be mapped under the repository root, the pane starts at the
 > container's workspace root and prints a notice rather than pretending the
 > external checkout is available inside the container.
+
+Keep worktrees **inside** the repository instead (for example `<repo>/.worktrees/<branch>`,
+listed in `.git/info/exclude`): they are then under the container's mount. Git in
+them also needs the repository at its host path in the container, because a
+worktree's `.git` file holds the absolute host path of the repository's `.git`;
+a Feature that bind-mounts `${localWorkspaceFolder}` at `${localWorkspaceFolder}`
+provides it (for example
+[host-path](https://github.com/NilCor3/devcontainer-features/tree/main/src/host-path)).
 
 For a current directory underneath the main repository root, the relative host
 path is appended to the container's `remoteWorkspaceFolder` and used as the
