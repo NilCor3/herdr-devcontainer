@@ -154,6 +154,32 @@ pub fn find_for_dir(dir: &Path) -> Option<Found> {
     find(&overlays, &main).ok().flatten()
 }
 
+/// Every overlay's repo (as named, `~` expanded) and the config it starts from,
+/// for scripts that check many repos at once (the picker). Unreadable folders
+/// are skipped; `find` reports them when that repo starts.
+pub fn list(dir: &Path) -> Vec<(PathBuf, Found)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return vec![];
+    };
+    let mut out = vec![];
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('_') || name.starts_with('.') {
+            continue;
+        }
+        let repo = read_jsonc(&entry.path().join("config.json"))
+            .ok()
+            .and_then(|v| v.get("repo").and_then(Value::as_str).map(expand_home));
+        let Some(repo) = repo else { continue };
+        if let Ok(Some(found)) = find(dir, &repo) {
+            out.push((repo, found));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
 // ---------- Merge ----------
 
 /// A place where your overlay overrides the repo's config.
@@ -522,6 +548,175 @@ fn ask(repo: &Path, found: &Found, accepted: &str, now: &str) -> Result<(), Erro
     }
 }
 
+// ---------- herdr-devc init ----------
+
+/// Offered for a repo without a config of its own (or type another).
+const IMAGES: &[&str] = &[
+    "mcr.microsoft.com/devcontainers/javascript-node:24",
+    "mcr.microsoft.com/devcontainers/java:21",
+    "mcr.microsoft.com/devcontainers/go:1",
+    "mcr.microsoft.com/devcontainers/python:3",
+    "mcr.microsoft.com/devcontainers/base:ubuntu",
+];
+
+/// Used when `_templates/` has no file of that name.
+const DEFAULT_OVERLAY: &str =
+    "// Your additions to ${NAME}'s dev container, merged onto the repo's config.\n{\n}\n";
+const DEFAULT_STANDALONE: &str =
+    "// ${NAME}'s dev container (the repo has none of its own).\n{\n  \"name\": \"${NAME}\",\n  \"image\": \"${IMAGE}\"\n}\n";
+
+/// The overlay folder's name: the project folder's (`learn/rentals/rentals` →
+/// `rentals`), with `-2`, `-3`… when that is taken by another repo. Leading `.`
+/// and `_` are dropped: `find` skips such folders (templates, generated files).
+fn folder_name(dir: &Path, main: &Path) -> PathBuf {
+    let name = main
+        .file_name()
+        .map(|n| {
+            n.to_string_lossy()
+                .trim_start_matches(['.', '_'])
+                .to_string()
+        })
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "repo".into());
+    let mut candidate = dir.join(&name);
+    let mut n = 2;
+    while candidate.exists() {
+        candidate = dir.join(format!("{name}-{n}"));
+        n += 1;
+    }
+    candidate
+}
+
+fn tilde(path: &Path) -> String {
+    match std::env::var_os("HOME").map(PathBuf::from) {
+        Some(home) => match path.strip_prefix(&home) {
+            Ok(rest) => format!("~/{}", rest.display()),
+            Err(_) => path.display().to_string(),
+        },
+        None => path.display().to_string(),
+    }
+}
+
+fn pick_image(interactive: bool) -> Result<String, Error> {
+    if !interactive {
+        return Err(Error::Other(
+            "this repo has no dev container config: pass --image <image>".into(),
+        ));
+    }
+    eprintln!("This repo has no dev container config of its own. Base image:");
+    for (i, image) in IMAGES.iter().enumerate() {
+        eprintln!("  {}  {image}", i + 1);
+    }
+    eprint!("number, or type an image: ");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    let line = line.trim();
+    match line.parse::<usize>() {
+        Ok(n) if (1..=IMAGES.len()).contains(&n) => Ok(IMAGES[n - 1].to_string()),
+        _ if !line.is_empty() && !line.contains(char::is_whitespace) => Ok(line.to_string()),
+        _ => Err(Error::Other("no image chosen".into())),
+    }
+}
+
+/// The user a config's container runs as, for templates' `${USER}`: its
+/// `remoteUser` or `containerUser`, else by the image (Microsoft's Node images
+/// use `node`, their others `vscode`). A guess for anything else; init says so.
+pub fn container_user(config: &Value) -> String {
+    for key in ["remoteUser", "containerUser"] {
+        if let Some(u) = config.get(key).and_then(Value::as_str) {
+            return u.to_string();
+        }
+    }
+    let image = config.get("image").and_then(Value::as_str).unwrap_or("");
+    if image.contains("node") {
+        "node".into()
+    } else {
+        "vscode".into()
+    }
+}
+
+/// `herdr-devc init`: gives the repo containing `folder` an overlay in `dir`,
+/// from `_templates/overlay.json` (repo has a config: your additions, with the
+/// repo config recorded as accepted) or `_templates/standalone.json` (no config:
+/// a whole one, `${IMAGE}` and `${NAME}` filled in). Validates the merge and
+/// returns where it all is.
+pub fn init(
+    dir: &Path,
+    folder: &Path,
+    image: Option<&str>,
+    interactive: bool,
+) -> Result<(Found, Vec<Conflict>), Error> {
+    let main = crate::context::main_worktree_root(folder).ok_or_else(|| Error::NotAGitRepo {
+        cwd: folder.display().to_string(),
+    })?;
+    if let Some(found) = find(dir, &main)? {
+        return Err(Error::Other(format!(
+            "{} already has an overlay: {}",
+            main.display(),
+            found.overlay.display()
+        )));
+    }
+    let base = crate::detect::config_candidates(&main, None)
+        .into_iter()
+        .find(|p| p.is_file());
+    let template = |name: &str, default: &str| {
+        std::fs::read_to_string(dir.join("_templates").join(name))
+            .unwrap_or_else(|_| default.to_string())
+    };
+    let target = folder_name(dir, &main);
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let text = match &base {
+        Some(base) => {
+            let user = container_user(&read_jsonc(base)?);
+            with_accepted(
+                &template("overlay.json", DEFAULT_OVERLAY)
+                    .replace("${NAME}", &name)
+                    .replace("${USER}", &user),
+                &git_blob(&main, base)?,
+                &today(),
+            )
+        }
+        None => {
+            let image = match image {
+                Some(i) => i.to_string(),
+                None => pick_image(interactive)?,
+            };
+            let user = container_user(&serde_json::json!({ "image": image }));
+            template("standalone.json", DEFAULT_STANDALONE)
+                .replace("${NAME}", &name)
+                .replace("${IMAGE}", &image)
+                .replace("${USER}", &user)
+        }
+    };
+    // A template that doesn't parse fails here, before anything is written.
+    parse_jsonc(&text).map_err(|e| Error::Other(format!("the template doesn't parse: {e}")))?;
+    std::fs::create_dir_all(&target)?;
+    std::fs::write(target.join("devcontainer.json"), text)?;
+    std::fs::write(
+        target.join("config.json"),
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&serde_json::json!({ "repo": tilde(&main) }))
+                .unwrap_or_default()
+        ),
+    )?;
+    let found = find(dir, &main)?.ok_or_else(|| {
+        Error::Other(format!(
+            "{} wasn't found after writing it",
+            target.display()
+        ))
+    })?;
+    let (_, conflicts) = merged(&found)?;
+    if found.base.is_some() {
+        exclude(&main, &found.config)?;
+    }
+    Ok((found, conflicts))
+}
+
 /// Adds the generated file to the repo's `.git/info/exclude` once.
 fn exclude(repo: &Path, generated: &Path) -> Result<(), Error> {
     let Ok(rel) = generated.strip_prefix(repo) else {
@@ -799,6 +994,74 @@ mod tests {
         prepare(&repo.path().canonicalize().unwrap(), &found, false).unwrap();
         let again = std::fs::read_to_string(repo.path().join(".git/info/exclude")).unwrap();
         assert_eq!(exclude, again);
+    }
+
+    #[test]
+    fn init_writes_an_overlay_from_the_template_and_records_the_repo_config() {
+        let (repo, overlays, folder) = setup(true);
+        // setup() already made one for this repo: init refuses a second.
+        let err = init(overlays.path(), repo.path(), None, false).unwrap_err();
+        assert!(err.to_string().contains("already has an overlay"));
+        std::fs::remove_dir_all(&folder).unwrap();
+
+        std::fs::create_dir(overlays.path().join("_templates")).unwrap();
+        std::fs::write(
+            overlays.path().join("_templates/overlay.json"),
+            "// ${NAME}\n{ \"containerEnv\": {\"MINE\": \"1\"}, }\n",
+        )
+        .unwrap();
+        let (found, conflicts) = init(overlays.path(), repo.path(), None, false).unwrap();
+        assert_eq!(conflicts, vec![]);
+        let text = std::fs::read_to_string(&found.overlay).unwrap();
+        let main = repo.path().canonicalize().unwrap();
+        let blob = git_blob(&main, found.base.as_ref().unwrap()).unwrap();
+        assert_eq!(accepted_blob(&text), Some(blob));
+        assert!(text.contains("\n// "), "template comment kept: {text}");
+        assert_eq!(check(&main, &found).unwrap(), Accepted::Same);
+        let exclude = std::fs::read_to_string(main.join(".git/info/exclude")).unwrap();
+        assert!(exclude.contains("/.devcontainer/devcontainer.local.json"));
+    }
+
+    #[test]
+    fn init_without_a_repo_config_writes_a_whole_one_with_the_image() {
+        let repo = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "-q", "-b", "main"]);
+        let overlays = tempfile::tempdir().unwrap();
+        // Not interactive and no --image: refuses, writes nothing.
+        assert!(init(overlays.path(), repo.path(), None, false).is_err());
+        assert_eq!(std::fs::read_dir(overlays.path()).unwrap().count(), 0);
+        let (found, _) = init(overlays.path(), repo.path(), Some("debian:12"), false).unwrap();
+        assert_eq!(found.base, None);
+        assert_eq!(found.config, found.overlay);
+        let v = parse_jsonc(&std::fs::read_to_string(&found.overlay).unwrap()).unwrap();
+        assert_eq!(v["image"], "debian:12");
+    }
+
+    #[test]
+    fn the_container_user_comes_from_the_config_then_the_image() {
+        assert_eq!(
+            container_user(&json!({"remoteUser": "dev", "image": "x-node"})),
+            "dev"
+        );
+        assert_eq!(container_user(&json!({"containerUser": "app"})), "app");
+        assert_eq!(
+            container_user(&json!({"image": "mcr.microsoft.com/devcontainers/javascript-node:24"})),
+            "node"
+        );
+        assert_eq!(
+            container_user(&json!({"image": "mcr.microsoft.com/devcontainers/java:21"})),
+            "vscode"
+        );
+    }
+
+    #[test]
+    fn a_taken_folder_name_gets_a_number() {
+        let overlays = tempfile::tempdir().unwrap();
+        std::fs::create_dir(overlays.path().join("api")).unwrap();
+        assert_eq!(
+            folder_name(overlays.path(), Path::new("/u/kubicom/api/api")),
+            overlays.path().join("api-2")
+        );
     }
 
     #[test]

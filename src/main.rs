@@ -14,6 +14,16 @@ fn main() {
         }
         Some("open") => open::run_open(args.get(1).map(String::as_str)),
         Some("up") => pane::run_up(args.iter().any(|a| a == "--rebuild")),
+        Some("init") => pane::run_init(&args[1..]),
+        // "<repo>\t<config>" per overlay in ~/devcontainers: one call for many repos.
+        Some("overlays") => {
+            if let Some(dir) = herdr_devcontainer::overlay::overlays_dir() {
+                for (repo, found) in herdr_devcontainer::overlay::list(&dir) {
+                    println!("{}\t{}", repo.display(), found.config.display());
+                }
+            }
+            std::process::exit(0);
+        }
         // For scripts: never holds, exit 1 when the folder has no dev container.
         Some("config") => {
             let explain = args.iter().any(|a| a == "--explain");
@@ -31,7 +41,7 @@ fn main() {
         Some("default-shell") => default_shell::run(&args[1..]),
         _ => {
             eprintln!(
-                "usage: herdr-devc <pane [--shell] | up [--rebuild] | config [--explain] [folder] | stop | open <entrypoint> | default-shell [shell args]>"
+                "usage: herdr-devc <pane [--shell] | up [--rebuild] | init [folder] [--image <image>] | config [--explain] [folder] | overlays | stop | open <entrypoint> | default-shell [shell args]>"
             );
             std::process::exit(2);
         }

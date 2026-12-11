@@ -264,6 +264,19 @@ is kept. Without a terminal (a script), it refuses instead.
 starts from (exit 1: no dev container); `--explain` adds the overlay, the
 accepted state, the conflicts and the merged result, and changes nothing.
 Scripts use it instead of looking for `.devcontainer` themselves.
+`herdr-devc overlays` lists every overlay as `<repo>\t<config>`, for scripts
+that check many repos at once.
+
+**Setting one up:** `herdr-devc init [folder] [--image <image>]` creates
+`~/devcontainers/<name>/` for the folder's repo (`<name>` is the main
+checkout's folder name, `-2`… when taken) with `config.json` and an overlay
+from `_templates/overlay.json`, the repo's config recorded as accepted. A repo
+without a config of its own gets `_templates/standalone.json` with `${IMAGE}`
+(asked for, or `--image`). Templates may use `${NAME}` and `${USER}`, the
+container user from the repo config's `remoteUser`/`containerUser`, else by
+image (`node` for Microsoft's Node images, else `vscode`). Without templates,
+built-in minimal ones are used. It refuses a repo that already has an overlay,
+validates the merge, and adds the exclude entry.
 
 A repo moved onto an overlay gets a new container once (the config path is
 part of its identity) and a new personal-state volume.

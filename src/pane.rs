@@ -172,6 +172,53 @@ fn warn_missing_project_mount(repo_root: &Path, mounts: &[PathBuf]) {
     }
 }
 
+/// `herdr-devc init [folder] [--image <image>]`: an overlay in ~/devcontainers
+/// for the folder's repo (see `overlay::init`), and what to do next.
+pub fn run_init(args: &[String]) -> Result<(), Error> {
+    use std::io::IsTerminal;
+    let mut folder = None;
+    let mut image = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--image" => image = it.next().cloned(),
+            other if !other.starts_with("--") => folder = Some(PathBuf::from(other)),
+            other => return Err(Error::Other(format!("unknown option {other}"))),
+        }
+    }
+    let folder = match folder {
+        Some(f) => f,
+        None => std::env::current_dir()?,
+    };
+    let dir = overlay::overlays_dir()
+        .ok_or_else(|| Error::Other("HOME is not set, so there is no ~/devcontainers".into()))?;
+    let (found, conflicts) = overlay::init(
+        &dir,
+        &folder,
+        image.as_deref(),
+        std::io::stdin().is_terminal(),
+    )?;
+    println!("overlay: {}", found.overlay.display());
+    match &found.base {
+        Some(base) => println!(
+            "merged onto {} into {} (git-excluded) at every start",
+            base.display(),
+            found.config.display()
+        ),
+        None => println!("the repo has no config of its own: the overlay is its whole config"),
+    }
+    for c in &conflicts {
+        println!(
+            "warning: overrides the repo's config at {}: {}",
+            c.key, c.detail
+        );
+    }
+    println!(
+        "next: edit the overlay if needed, then open the repo (prefix+a). A container made from the repo's own config gets replaced once: prefix+s → Rebuild container."
+    );
+    Ok(())
+}
+
 /// `herdr-devc config [--explain] [folder]`: the dev container config the
 /// folder's repo starts from, the one place scripts ask instead of looking for
 /// `.devcontainer` themselves (an overlay in ~/devcontainers counts). Prints the
