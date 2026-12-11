@@ -7,6 +7,7 @@
 > are mounted into the repo's container, and panes at the host path wherever it is
 > mounted; global `shell` and
 > `host_shell` settings; `default-shell` for herdr's `default_shell`; `herdr-devc up [--rebuild]`;
+> panes that survive a container rebuild and reconnect;
 > and Features and dotfiles read from VS Code's settings. The rest of this
 > README is upstream's, updated where these changes apply.
 
@@ -32,9 +33,10 @@ Container the repository already defines**. The plugin uses the official
 
 Point it at a repository that carries a Dev Container configuration and it
 resolves the repository, brings the container up, maps your current directory to
-the matching path inside the container, and replaces itself with a `docker exec`
-— so the pane you get is an ordinary interactive shell or agent session, just on
-the other side of the container boundary. There is no second container format
+the matching path inside the container, and runs `devcontainer exec` in the
+foreground — so the pane you get is an ordinary interactive shell or agent
+session, just on the other side of the container boundary, and it reconnects
+when the container is rebuilt. There is no second container format
 and nothing here re-implements `devcontainer.json`.
 
 > **Current boundary:** Linux, including WSL2, and macOS (Docker Desktop) — the
@@ -189,6 +191,31 @@ and exits. For scripts that want the container ready before anything opens, such
 as opening VS Code on it. `herdr-devc up --rebuild` removes the existing
 container first (`--remove-existing-container`), so changed mounts and Features
 apply; volumes are kept.
+
+## Panes survive a rebuild
+
+A pane runs the container shell (or agent) as a child and stays in between, in
+place of replacing itself with it. When that child ends, the pane decides:
+
+| What happened | The pane |
+|---|---|
+| You ended the shell (`exit`, Ctrl-D) and the container still runs | closes, with the shell's exit code |
+| Stop container stopped this container | closes |
+| The container is gone or stopped any other way: a rebuild from herdr-devc or VS Code, `docker stop`, Docker restarting | prints `dev container … is gone (rebuilding?)`, waits for the project's next running container, and starts a fresh shell at the same folder (`reconnected to the dev container`) |
+
+While waiting: `r` + Enter starts the container now (for a stop nobody will undo),
+Enter alone closes the pane. Nothing in the old container survives (the shell's
+state, jobs, servers); the pane and its scrollback do. An agent pane running
+`claude` restarts as `claude --continue`, which resumes its latest conversation
+in that folder.
+
+- **Stop container** records the ids it stops (in the state dir, `stopping/`), so
+  only panes in *those* containers close; a later stop by anything else waits.
+- **Job control:** the child runs in its own process group and owns the
+  terminal, as a job in an interactive shell does. Ctrl-C and Ctrl-Z reach only
+  the container shell, and herdr, which reads a pane's foreground process, sees
+  the child with its `HERDR_AGENT`, so agent status works as before.
+- The waiting pane polls docker every two seconds.
 
 ## Keybindings
 
@@ -426,7 +453,9 @@ For a shell or command pane, the wrapper:
 7. runs `devcontainer up` and validates its success result;
 8. maps the pane's directory into `remoteWorkspaceFolder`;
 9. probes the container user's login shell; and
-10. replaces itself with `docker exec -i -t`.
+10. runs `devcontainer exec` as a foreground child, and when it ends because
+    the container went away, waits and starts again from step 7 ("Panes survive
+    a rebuild").
 
 Two rules run through the whole implementation. Host-side subprocesses are
 invoked as direct argv arrays with no shell in between, so repository-controlled

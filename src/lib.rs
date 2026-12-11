@@ -13,6 +13,7 @@ pub mod preflight;
 pub mod run;
 pub mod shell;
 pub mod stop;
+pub mod supervise;
 pub mod up;
 pub mod util;
 pub mod vscode;

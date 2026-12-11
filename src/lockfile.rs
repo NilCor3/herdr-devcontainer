@@ -24,7 +24,7 @@ fn lock_path_in(state_dir: &Path, repo_root: &Path) -> PathBuf {
 /// An empty or missing base would put the lock at a *relative* path, so two
 /// panes started from different directories would take two different locks and
 /// bring-up would silently stop being serialized. Fail loudly instead.
-fn state_dir() -> Result<PathBuf, Error> {
+pub(crate) fn state_dir() -> Result<PathBuf, Error> {
     state_dir_from(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME"))
 }
 

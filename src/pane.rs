@@ -4,7 +4,7 @@ use std::time::Duration;
 use crate::discover::{self, Container};
 use crate::error::Error;
 use crate::exec::{self, Payload};
-use crate::{config, context, detect, lockfile, preflight, shell, up, vscode, workdir};
+use crate::{config, context, detect, lockfile, preflight, shell, supervise, up, vscode, workdir};
 
 /// Spec wrapper-flow step 4. `select_running` already refuses to choose between
 /// several running matches; here we only need its error, not its selection.
@@ -141,7 +141,48 @@ pub fn run_up(rebuild: bool) -> Result<(), Error> {
     Ok(())
 }
 
+/// A pane: the container shell (or agent) as a child, kept across rebuilds.
+/// When it ends while its container still runs (you exited) or after Stop
+/// container, the pane ends with its exit code. When the container is gone (a
+/// rebuild, from herdr or VS Code), it waits for the next one and reconnects.
+/// Never returns Ok: the process exits with the shell's code, so callers such
+/// as default-shell don't go on to start a host shell.
 pub fn run_pane(shell: bool) -> Result<(), Error> {
+    let mut ready = bring_up_repo(false)?;
+    if let Some(unresolved) = &ready.cwd.unresolved {
+        eprintln!(
+            "note: {unresolved} could not be resolved; starting from {} instead",
+            ready.cwd.path.display()
+        );
+    }
+    let mut reconnect = false;
+    loop {
+        let (argv, agent) = pane_argv(&ready, shell, reconnect)?;
+        let code = supervise::run_child(&argv, agent.as_deref())?;
+        let id = &ready.up_result.container_id;
+        if supervise::container_running(id) || supervise::stopped_on_purpose(&ready.repo_root, id) {
+            std::process::exit(code);
+        }
+        let config_files = ready.detection.discovery_config_files(&ready.repo_root);
+        if supervise::wait_for_container(&ready.repo_root, &config_files, id)
+            == supervise::Wait::GiveUp
+        {
+            std::process::exit(code);
+        }
+        // Running again (or you asked to start it): same bring-up as a new pane,
+        // which picks up the new container's id, mounts and user.
+        ready = bring_up_repo(false)?;
+        reconnect = true;
+        eprintln!("reconnected to the dev container");
+    }
+}
+
+/// The `devcontainer exec` argv for this pane, and the agent it runs.
+fn pane_argv(
+    ready: &Ready,
+    shell: bool,
+    reconnect: bool,
+) -> Result<(Vec<String>, Option<String>), Error> {
     let Ready {
         cfg,
         repo_cfg,
@@ -150,17 +191,10 @@ pub fn run_pane(shell: bool) -> Result<(), Error> {
         detection,
         devcontainer_bin,
         up_result,
-    } = bring_up_repo(false)?;
-
-    if let Some(unresolved) = &cwd.unresolved {
-        eprintln!(
-            "note: {unresolved} could not be resolved; starting from {} instead",
-            cwd.path.display()
-        );
-    }
+    } = ready;
     let mounts = discover::same_path_mounts(&up_result.container_id);
     let wd = workdir::map_workdir(
-        &repo_root,
+        repo_root,
         &cwd.path,
         &up_result.remote_workspace_folder,
         &mounts,
@@ -176,6 +210,9 @@ pub fn run_pane(shell: bool) -> Result<(), Error> {
 
     let payload = if shell {
         Payload::Shell
+    } else if reconnect {
+        let agent = exec::agent_name(&Payload::Command(cfg.command.clone()));
+        Payload::Command(supervise::reconnect_command(&cfg.command, agent.as_deref()))
     } else {
         Payload::Command(cfg.command.clone())
     };
@@ -205,9 +242,9 @@ pub fn run_pane(shell: bool) -> Result<(), Error> {
     };
     let colorterm = std::env::var("COLORTERM").ok();
     let argv = exec::exec_argv(&exec::ExecSpec {
-        devcontainer_bin: &devcontainer_bin,
+        devcontainer_bin,
         container_id: &up_result.container_id,
-        workspace_folder: &repo_root,
+        workspace_folder: repo_root,
         config: detection.config_arg.as_deref(),
         workdir: &wd.path,
         shell: &exec_shell,
@@ -221,8 +258,7 @@ pub fn run_pane(shell: bool) -> Result<(), Error> {
         payload: &payload,
     });
     let agent = exec::agent_name(&payload);
-    // exec_into replaces the process; reaching the line below means it failed.
-    Err(Error::Io(exec::exec_into(&argv, agent.as_deref())))
+    Ok((argv, agent))
 }
 
 #[cfg(test)]

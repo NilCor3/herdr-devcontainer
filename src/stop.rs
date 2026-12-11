@@ -233,6 +233,11 @@ pub fn run_stop() -> Result<(), Error> {
         return Ok(());
     }
     println!("{}", stopping_message(&targets, &repo_root));
+    // Panes in these containers close instead of waiting for them to come back.
+    let ids: Vec<String> = targets.iter().map(|m| m.id.clone()).collect();
+    if let Err(e) = crate::supervise::mark_stopping(&repo_root, &ids) {
+        eprintln!("note: open panes may wait for the container instead of closing ({e})");
+    }
 
     // Two calls, not one argv: docker stops the containers named in a single
     // call in parallel, so passing them together would SIGTERM the database at

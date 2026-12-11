@@ -205,7 +205,8 @@ pub fn agent_name(payload: &Payload) -> Option<String> {
     (plain && base != "source" && base != ".").then(|| base.to_string())
 }
 
-/// Replaces the current process. Returns only if exec failed.
+/// Replaces the current process. Returns only if exec failed. (Panes use
+/// `supervise::run_child` instead, to outlive a rebuild.)
 pub fn exec_into(argv: &[String], agent: Option<&str>) -> std::io::Error {
     use std::os::unix::process::CommandExt;
     let mut cmd = std::process::Command::new(&argv[0]);
