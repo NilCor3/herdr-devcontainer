@@ -130,7 +130,7 @@ pub fn checkout_root(dir: &Path) -> Option<PathBuf> {
 
 /// The first `worktree` entry of `git worktree list --porcelain` is the main
 /// worktree — the repo-scoped container identity from the spec.
-fn main_worktree_root(dir: &Path) -> Option<PathBuf> {
+pub fn main_worktree_root(dir: &Path) -> Option<PathBuf> {
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(dir)

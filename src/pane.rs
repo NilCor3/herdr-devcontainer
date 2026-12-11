@@ -5,7 +5,8 @@ use crate::discover::{self, Container};
 use crate::error::Error;
 use crate::exec::{self, Payload};
 use crate::{
-    agents, config, context, detect, lockfile, preflight, shell, supervise, up, vscode, workdir,
+    agents, config, context, detect, lockfile, overlay, preflight, shell, supervise, up, vscode,
+    workdir,
 };
 
 /// Spec wrapper-flow step 4. `select_running` already refuses to choose between
@@ -106,6 +107,20 @@ fn bring_up_repo(rebuild: bool) -> Result<Ready, Error> {
     args.extend(layout_args(&repo_root, rebuild));
     let up_result = {
         let _lock = lockfile::acquire(&repo_root)?;
+        // Inside the lock: only the pane that brings the container up asks about
+        // a changed repo config; the others wait here and find it settled.
+        if let Some(found) = &detection.overlay {
+            use std::io::IsTerminal;
+            let conflicts = overlay::prepare(&repo_root, found, std::io::stdin().is_terminal())?;
+            for c in &conflicts {
+                eprintln!(
+                    "warning: your overlay overrides the repo's dev container config at {}: {} ({})",
+                    c.key,
+                    c.detail,
+                    found.overlay.display()
+                );
+            }
+        }
         up::bring_up(
             &devcontainer_bin,
             &repo_root,
@@ -155,6 +170,72 @@ fn warn_missing_project_mount(repo_root: &Path, mounts: &[PathBuf]) {
             project.display()
         );
     }
+}
+
+/// `herdr-devc config [--explain] [folder]`: the dev container config the
+/// folder's repo starts from, the one place scripts ask instead of looking for
+/// `.devcontainer` themselves (an overlay in ~/devcontainers counts). Prints the
+/// path; `--explain` also shows the overlay, the accepted repo config, the
+/// conflicts and the merged result. Changes nothing. `Ok(false)`: no dev
+/// container for this folder.
+pub fn run_config(folder: Option<&Path>, explain: bool) -> Result<bool, Error> {
+    let dir = match folder {
+        Some(f) => f.to_path_buf(),
+        None => std::env::current_dir()?,
+    };
+    let Some(repo_root) = context::main_worktree_root(&dir) else {
+        return Ok(false);
+    };
+    let cfg = config::load()?;
+    let detection = match detect::detect(&repo_root, &cfg.repo(&repo_root)) {
+        Ok(d) => d,
+        Err(Error::NoDevcontainerConfig { .. } | Error::DisabledByConfig { .. }) => {
+            return Ok(false)
+        }
+        Err(e) => return Err(e),
+    };
+    let config_path = detection
+        .config_arg
+        .clone()
+        .or(detection.config_file.clone())
+        .unwrap_or_else(|| repo_root.join(".devcontainer").join("devcontainer.json"));
+    println!("{}", config_path.display());
+    if !explain {
+        return Ok(true);
+    }
+    println!("repo:     {}", repo_root.display());
+    let Some(found) = &detection.overlay else {
+        println!("overlay:  none (the repo's own config)");
+        return Ok(true);
+    };
+    println!("overlay:  {}", found.overlay.display());
+    match &found.base {
+        Some(base) => println!("base:     {}", base.display()),
+        None => println!("base:     none (the overlay is the whole config)"),
+    }
+    let state = match overlay::check(&repo_root, found)? {
+        overlay::Accepted::NoBase => "no repo config to accept".to_string(),
+        overlay::Accepted::Unrecorded { now } => {
+            format!("not recorded yet; the next start records {now}")
+        }
+        overlay::Accepted::Same => "unchanged since accepted".to_string(),
+        overlay::Accepted::Changed { accepted, now } => {
+            format!("CHANGED since accepted ({accepted} → {now}); the next start asks")
+        }
+    };
+    println!("accepted: {state}");
+    let (merged, conflicts) = overlay::merged(found)?;
+    if conflicts.is_empty() {
+        println!("conflicts: none");
+    }
+    for c in &conflicts {
+        println!("conflict: {} — {}", c.key, c.detail);
+    }
+    println!(
+        "merged:\n{}",
+        serde_json::to_string_pretty(&merged).unwrap_or_default()
+    );
+    Ok(true)
 }
 
 /// A pane: the container shell (or agent) as a child, kept across rebuilds.

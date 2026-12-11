@@ -7,6 +7,9 @@ use crate::error::Error;
 pub struct Detection {
     /// Explicit `--config` argument for `devcontainer up`, when configured.
     pub config_arg: Option<PathBuf>,
+    /// Your overlay in `~/devcontainers`, when one names this repo: then
+    /// `config_arg` is the config generated from it (see `overlay`).
+    pub overlay: Option<crate::overlay::Found>,
     /// The config path that was confirmed to exist, when one was checked.
     ///
     /// `None` under `enabled = "true"`, which deliberately skips the stat —
@@ -57,16 +60,45 @@ pub fn resolve_config_arg(repo_root: &Path, rc: &RepoConfig) -> Result<Option<Pa
     }
 }
 
+/// Your overlay for this repo, unless the repo config names a `config` of its
+/// own (an explicit choice wins). Shared with `stop` for the same reason as
+/// `resolve_config_arg`: both must look the container up by the same path.
+pub fn find_overlay(
+    repo_root: &Path,
+    rc: &RepoConfig,
+) -> Result<Option<crate::overlay::Found>, Error> {
+    if rc.config.is_some() {
+        return Ok(None);
+    }
+    match crate::overlay::overlays_dir() {
+        Some(dir) => crate::overlay::find(&dir, repo_root),
+        None => Ok(None),
+    }
+}
+
 pub fn detect(repo_root: &Path, rc: &RepoConfig) -> Result<Detection, Error> {
     // Validate before branching on `enabled`: `True` skips the stat, so a check
     // placed later would let an escaping path through in that mode.
     let config_arg = resolve_config_arg(repo_root, rc)?;
-    match rc.enabled {
-        Enabled::False => Err(Error::DisabledByConfig {
+    if rc.enabled == Enabled::False {
+        return Err(Error::DisabledByConfig {
             repo_root: repo_root.display().to_string(),
-        }),
+        });
+    }
+    // An overlay makes this a dev container repo even without a config of its
+    // own. Its generated file may not exist yet; `pane` writes it before up.
+    if let Some(found) = find_overlay(repo_root, rc)? {
+        return Ok(Detection {
+            config_arg: Some(found.config.clone()),
+            config_file: Some(found.config.clone()),
+            overlay: Some(found),
+        });
+    }
+    match rc.enabled {
+        Enabled::False => unreachable!("handled above"),
         Enabled::True => Ok(Detection {
             config_arg,
+            overlay: None,
             config_file: None,
         }),
         Enabled::Auto => {
@@ -76,6 +108,7 @@ pub fn detect(repo_root: &Path, rc: &RepoConfig) -> Result<Detection, Error> {
                     Ok(_) => {
                         return Ok(Detection {
                             config_arg,
+                            overlay: None,
                             config_file: Some(path.clone()),
                         })
                     }

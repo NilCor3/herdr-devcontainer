@@ -14,11 +14,24 @@ fn main() {
         }
         Some("open") => open::run_open(args.get(1).map(String::as_str)),
         Some("up") => pane::run_up(args.iter().any(|a| a == "--rebuild")),
+        // For scripts: never holds, exit 1 when the folder has no dev container.
+        Some("config") => {
+            let explain = args.iter().any(|a| a == "--explain");
+            let folder = args[1..].iter().find(|a| !a.starts_with("--"));
+            match pane::run_config(folder.map(std::path::Path::new), explain) {
+                Ok(true) => std::process::exit(0),
+                Ok(false) => std::process::exit(1),
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    std::process::exit(1);
+                }
+            }
+        }
         // Never returns, and never holds: it always ends in some shell.
         Some("default-shell") => default_shell::run(&args[1..]),
         _ => {
             eprintln!(
-                "usage: herdr-devc <pane [--shell] | up [--rebuild] | stop | open <entrypoint> | default-shell [shell args]>"
+                "usage: herdr-devc <pane [--shell] | up [--rebuild] | config [--explain] [folder] | stop | open <entrypoint> | default-shell [shell args]>"
             );
             std::process::exit(2);
         }

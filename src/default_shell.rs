@@ -56,11 +56,11 @@ pub fn run(args: &[String]) -> ! {
         std::env::var("SHELL").ok().as_deref(),
     );
 
+    // A repo whose only config is your overlay in ~/devcontainers counts too.
     let in_project = is_interactive_start(args, std::io::stdin().is_terminal())
-        && std::env::current_dir()
-            .ok()
-            .and_then(|cwd| find_devcontainer_root(&cwd))
-            .is_some();
+        && std::env::current_dir().ok().is_some_and(|cwd| {
+            find_devcontainer_root(&cwd).is_some() || crate::overlay::find_for_dir(&cwd).is_some()
+        });
     if in_project {
         match pane::run_pane(true) {
             // A repo opted out with `enabled = "false"`: a plain host shell.

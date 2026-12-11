@@ -9,6 +9,7 @@ pub mod error;
 pub mod exec;
 pub mod lockfile;
 pub mod open;
+pub mod overlay;
 pub mod pane;
 pub mod preflight;
 pub mod run;

@@ -173,6 +173,10 @@ fn discovery_config_files(
     repo_root: &Path,
     rc: &crate::config::RepoConfig,
 ) -> Result<Vec<std::path::PathBuf>, Error> {
+    // A container started from an overlay carries the generated config's path.
+    if let Some(found) = crate::detect::find_overlay(repo_root, rc)? {
+        return Ok(vec![found.config]);
+    }
     let configured = crate::detect::resolve_config_arg(repo_root, rc)?;
     Ok(crate::detect::config_candidates(
         repo_root,

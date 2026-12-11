@@ -223,6 +223,51 @@ in that folder (or a fresh `claude` when there is none).
   the container shell.
 - The waiting pane polls docker every two seconds.
 
+## Personal overlays (`~/devcontainers`)
+
+Your own additions to a repo's dev container (an agent's Feature, a volume, env,
+extensions) live outside the repo, in `~/devcontainers/<project>/`
+(`HERDR_DEVC_OVERLAYS` overrides the folder):
+
+| File | What it is |
+|---|---|
+| `config.json` | `{"repo": "<main checkout>"}`: how the overlay is found (`~/` allowed); the folder name is only for you |
+| `devcontainer.json` | the overlay: only your additions (JSONC). For a repo without a config of its own, the whole config |
+
+At bring-up the overlay is merged onto the repo's config into
+`devcontainer.local.json` next to it (so the repo's relative paths keep
+working), added to the repo's `.git/info/exclude`, and passed as
+`devcontainer up --config`. Merge rules:
+
+- `features`, `containerEnv`, `remoteEnv`, `portsAttributes`, and
+  `customizations.<tool>.settings`: merged by key.
+- `mounts`, `forwardPorts`, `runArgs`, `capAdd`, `securityOpt`, and
+  `customizations.<tool>.extensions`: yours are added.
+- Lifecycle commands: both run, in object form (`{"repo": …, "overlay": …}`;
+  the spec runs an object's commands in parallel).
+- Anything else: yours wins.
+
+Where yours overrides what the repo sets (a single value, an env var or setting
+with another value, a Feature with other options, a mount to the same target),
+every pane prints `warning: your overlay overrides …` with the key; it doesn't
+stop the start.
+
+**The accepted repo config.** The overlay's first line records the version of
+the repo's config you accepted: `// repo-config: <git blob id> (accepted
+<date>)`. The first start writes it. When the repo's config differs later, the
+start stops and asks (in the pane that brings the container up; the others wait
+on the lock): `[d] diff · [s] start anyway · [a] accept and start · [q]
+cancel`. The diff reads the accepted version from git's objects, so no snapshot
+is kept. Without a terminal (a script), it refuses instead.
+
+`herdr-devc config [--explain] [folder]` prints the config the folder's repo
+starts from (exit 1: no dev container); `--explain` adds the overlay, the
+accepted state, the conflicts and the merged result, and changes nothing.
+Scripts use it instead of looking for `.devcontainer` themselves.
+
+A repo moved onto an overlay gets a new container once (the config path is
+part of its identity) and a new personal-state volume.
+
 ## Agents in container panes
 
 herdr finds agents by their process on the host. In a container pane that
