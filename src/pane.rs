@@ -157,6 +157,15 @@ pub fn run_pane(shell: bool) -> Result<(), Error> {
     }
     let mut reconnect = false;
     loop {
+        // herdr starts plugin panes in the plugin's folder and reports a pane's
+        // folder from its processes, so menus and pickers saw the plugin instead
+        // of the project. Same-path mounts make the host folder the right one.
+        if let Err(e) = std::env::set_current_dir(&ready.cwd.path) {
+            eprintln!(
+                "note: could not change to {}: {e}",
+                ready.cwd.path.display()
+            );
+        }
         let (argv, agent) = pane_argv(&ready, shell, reconnect)?;
         let code = supervise::run_child(&argv, agent.as_deref())?;
         let id = &ready.up_result.container_id;

@@ -107,7 +107,7 @@ Three panes, and one action per pane that opens it from anywhere:
 | Pane id | Action id | What it does |
 |---|---|---|
 | `shell` | `devcontainer.open-shell` | The container user's shell, interactive, inside the repository's Dev Container |
-| `command` | `devcontainer.open-command` | Runs the configured `command` payload through that same interactive shell; default `claude` |
+| `command` | `devcontainer.open-command` | Runs the configured `command` payload through that same interactive shell; default `claude`. When it ends, the pane drops to that shell instead of closing |
 | `stop` | `devcontainer.open-stop` | Popup that identifies the repository's container — and, for a Compose-based Dev Container, every service alongside it — names them, asks for confirmation, and stops them |
 
 Open a pane directly:

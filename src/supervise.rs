@@ -184,14 +184,16 @@ pub fn wait_for_container(repo_root: &Path, config_files: &[PathBuf], container_
 }
 
 /// Command for a reconnecting agent pane: Claude resumes its latest
-/// conversation in that folder instead of starting a new one.
+/// conversation in that folder instead of starting a new one. With no
+/// conversation there yet (nothing was sent before the rebuild), `--continue`
+/// exits with an error and would close the pane, so a fresh one starts instead.
 pub fn reconnect_command(cmd: &str, agent: Option<&str>) -> String {
     if agent == Some("claude")
         && !cmd
             .split_whitespace()
             .any(|w| w == "--continue" || w == "-c")
     {
-        format!("{cmd} --continue")
+        format!("{cmd} --continue || {cmd}")
     } else {
         cmd.to_string()
     }
@@ -238,7 +240,11 @@ mod tests {
     fn claude_continues_on_reconnect_and_other_commands_are_left_alone() {
         assert_eq!(
             reconnect_command("claude", Some("claude")),
-            "claude --continue"
+            "claude --continue || claude"
+        );
+        assert_eq!(
+            reconnect_command("claude --model opus", Some("claude")),
+            "claude --model opus --continue || claude --model opus"
         );
         assert_eq!(
             reconnect_command("claude --continue", Some("claude")),

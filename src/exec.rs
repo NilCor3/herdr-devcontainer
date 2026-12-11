@@ -120,6 +120,16 @@ fn startup_flags(shell: &str, interactive_only: bool) -> Option<&'static str> {
     }
 }
 
+/// The command, then the same interactive shell a shell pane gets: quitting the
+/// agent drops to a prompt in the container instead of closing the pane. A
+/// newline, not `;`, so a payload ending in a `# comment` can't swallow it.
+fn with_shell_after(cmd: &str, shell: &str) -> String {
+    match startup_flags(shell, false) {
+        Some(flags) => format!("{cmd}\nexec {shell} {flags}"),
+        None => format!("{cmd}\nexec {shell}"),
+    }
+}
+
 fn remote_env(argv: &mut Vec<String>, assignment: String) {
     argv.push("--remote-env".to_string());
     argv.push(assignment);
@@ -181,7 +191,7 @@ pub fn exec_argv(spec: &ExecSpec) -> Vec<String> {
             // arbitrary shell fragment, and `exec` only accepts a command:
             // `exec source env.sh && claude` dies with "exec: source: not
             // found".
-            argv.push(cmd.clone());
+            argv.push(with_shell_after(cmd, spec.shell));
         }
     }
     argv
@@ -420,7 +430,11 @@ mod tests {
         let argv = exec_argv(&spec("/w", "/bin/zsh", &Payload::Command("claude".into())));
         assert_eq!(
             argv[argv.len() - 3..],
-            ["/bin/zsh".to_string(), "-lic".into(), "claude".into()]
+            [
+                "/bin/zsh".to_string(),
+                "-lic".into(),
+                "claude\nexec /bin/zsh -li".into()
+            ]
         );
     }
 
@@ -432,7 +446,11 @@ mod tests {
         let argv = exec_argv(&spec("/w", "/bin/bash", &Payload::Command("claude".into())));
         assert_eq!(
             argv[argv.len() - 3..],
-            ["/bin/bash".to_string(), "-ic".into(), "claude".into()]
+            [
+                "/bin/bash".to_string(),
+                "-ic".into(),
+                "claude\nexec /bin/bash -i".into()
+            ]
         );
         let argv = exec_argv(&spec("/w", "/bin/bash", &Payload::Shell));
         assert_eq!(argv.last().unwrap(), "-i");
@@ -453,7 +471,11 @@ mod tests {
         let argv = exec_argv(&spec("/w", "/bin/tcsh", &Payload::Command("claude".into())));
         assert_eq!(
             argv[argv.len() - 3..],
-            ["/bin/tcsh".to_string(), "-c".into(), "claude".into()]
+            [
+                "/bin/tcsh".to_string(),
+                "-c".into(),
+                "claude\nexec /bin/tcsh".into()
+            ]
         );
         let argv = exec_argv(&spec("/w", "/bin/tcsh", &Payload::Shell));
         assert_eq!(argv.last().unwrap(), "/bin/tcsh");
@@ -479,14 +501,20 @@ mod tests {
         // "exec: source: not found".
         let payload = Payload::Command("source ~/env.sh && claude".into());
         let argv = exec_argv(&spec("/w", "sh", &payload));
-        assert_eq!(argv.last().unwrap(), "source ~/env.sh && claude");
+        assert_eq!(
+            argv.last().unwrap(),
+            "source ~/env.sh && claude\nexec sh -li"
+        );
     }
 
     #[test]
     fn the_command_payload_stays_a_single_argv_element() {
         let payload = Payload::Command("claude --model opus --flag 'a b'".into());
         let argv = exec_argv(&spec("/w", "sh", &payload));
-        assert_eq!(argv.last().unwrap(), "claude --model opus --flag 'a b'");
+        assert_eq!(
+            argv.last().unwrap(),
+            "claude --model opus --flag 'a b'\nexec sh -li"
+        );
     }
 
     #[test]
