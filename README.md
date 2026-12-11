@@ -200,6 +200,7 @@ place of replacing itself with it. When that child ends, the pane decides:
 | What happened | The pane |
 |---|---|
 | You ended the shell (`exit`, Ctrl-D) and the container still runs | closes, with the shell's exit code |
+| herdr closed the pane (SIGHUP) | ends what the pane started in the container, then exits. `docker exec` doesn't pass the hangup on, so without this the shell (and a `claude`) kept running until the container stopped. Every process a pane starts carries `HERDR_DEVC_PANE=<tag>`; the pane finds them by it, as the container user (root can't read other users' environments without `CAP_SYS_PTRACE`), sends SIGHUP, and SIGKILL a second later |
 | Stop container stopped this container | closes |
 | The container is gone or stopped any other way: a rebuild from herdr-devc or VS Code, `docker stop`, Docker restarting | prints `dev container … is gone (rebuilding?)`, waits for the project's next running container, and starts a fresh shell at the same folder (`reconnected to the dev container`) |
 
@@ -207,7 +208,7 @@ While waiting: `r` + Enter starts the container now (for a stop nobody will undo
 Enter alone closes the pane. Nothing in the old container survives (the shell's
 state, jobs, servers); the pane and its scrollback do. An agent pane running
 `claude` restarts as `claude --continue`, which resumes its latest conversation
-in that folder.
+in that folder (or a fresh `claude` when there is none).
 
 - **Stop container** records the ids it stops (in the state dir, `stopping/`), so
   only panes in *those* containers close; a later stop by anything else waits.

@@ -155,6 +155,8 @@ pub fn run_pane(shell: bool) -> Result<(), Error> {
             ready.cwd.path.display()
         );
     }
+    supervise::catch_hangup();
+    let tag = supervise::pane_tag();
     let mut reconnect = false;
     loop {
         // herdr starts plugin panes in the plugin's folder and reports a pane's
@@ -166,9 +168,14 @@ pub fn run_pane(shell: bool) -> Result<(), Error> {
                 ready.cwd.path.display()
             );
         }
-        let (argv, agent) = pane_argv(&ready, shell, reconnect)?;
+        let (argv, agent) = pane_argv(&ready, shell, reconnect, &tag)?;
         let code = supervise::run_child(&argv, agent.as_deref())?;
         let id = &ready.up_result.container_id;
+        // The pane was closed: end what it started in the container too.
+        if supervise::hung_up() {
+            supervise::kill_tagged(id, ready.up_result.remote_user.as_deref(), &tag);
+            std::process::exit(code);
+        }
         if supervise::container_running(id) || supervise::stopped_on_purpose(&ready.repo_root, id) {
             std::process::exit(code);
         }
@@ -191,6 +198,7 @@ fn pane_argv(
     ready: &Ready,
     shell: bool,
     reconnect: bool,
+    tag: &str,
 ) -> Result<(Vec<String>, Option<String>), Error> {
     let Ready {
         cfg,
@@ -250,6 +258,8 @@ fn pane_argv(
             }),
     };
     let colorterm = std::env::var("COLORTERM").ok();
+    let mut env = repo_cfg.env.clone();
+    env.push(format!("{}={tag}", supervise::PANE_VAR));
     let argv = exec::exec_argv(&exec::ExecSpec {
         devcontainer_bin,
         container_id: &up_result.container_id,
@@ -258,7 +268,7 @@ fn pane_argv(
         workdir: &wd.path,
         shell: &exec_shell,
         colorterm: colorterm.as_deref(),
-        env: &repo_cfg.env,
+        env: &env,
         wait_for: cfg
             .wait_for
             .as_deref()

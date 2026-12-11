@@ -16,6 +16,7 @@ use std::os::fd::AsFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use nix::sys::signal::{sigprocmask, SigSet, SigmaskHow, Signal};
@@ -79,6 +80,75 @@ pub fn run_child(argv: &[String], agent: Option<&str>) -> std::io::Result<i32> {
     Ok(status
         .code()
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)))
+}
+
+/// Set by SIGHUP/SIGTERM: herdr closes a pane with SIGHUP.
+static HUNG_UP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_hangup(_: nix::libc::c_int) {
+    HUNG_UP.store(true, Ordering::SeqCst);
+}
+
+/// Catches the pane closing instead of dying from it, so the container side
+/// can be cleaned up first (see [`kill_tagged`]). A handler, not SIG_IGN: the
+/// child's exec resets it, so `devcontainer exec` still dies from the hangup.
+pub fn catch_hangup() {
+    use nix::sys::signal::{sigaction, SaFlags, SigAction, SigHandler};
+    let action = SigAction::new(
+        SigHandler::Handler(on_hangup),
+        SaFlags::SA_RESTART,
+        SigSet::empty(),
+    );
+    for sig in [Signal::SIGHUP, Signal::SIGTERM] {
+        // SAFETY: the handler only stores to an atomic.
+        let _ = unsafe { sigaction(sig, &action) };
+    }
+}
+
+pub fn hung_up() -> bool {
+    HUNG_UP.load(Ordering::SeqCst)
+}
+
+/// Marks everything one pane starts in the container: children inherit it.
+pub const PANE_VAR: &str = "HERDR_DEVC_PANE";
+
+/// Unique per pane process: host pid plus start time.
+pub fn pane_tag() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{}-{nanos}", std::process::id())
+}
+
+/// Finds the processes carrying `PANE_VAR=<tag>` in their environment, sends
+/// them SIGHUP, and SIGKILL a second later to what is left.
+const KILL_TAGGED: &str = r#"t="$1"; pids=""
+for d in /proc/[0-9]*; do
+  tr '\0' '\n' 2>/dev/null < "$d/environ" | grep -qxF "$t" && pids="$pids ${d#/proc/}"
+done
+[ -n "$pids" ] || exit 0
+kill -HUP $pids 2>/dev/null; sleep 1; kill -KILL $pids 2>/dev/null; exit 0"#;
+
+/// Ends what a closed pane left running in the container. Killing the host's
+/// `devcontainer exec` doesn't reach the shell `docker exec` started: it keeps
+/// running (claude included) until the container stops.
+///
+/// As the pane's user, not root: without CAP_SYS_PTRACE (Docker's default)
+/// root can't read another user's /proc/<pid>/environ, but the owner can.
+pub fn kill_tagged(container_id: &str, user: Option<&str>, tag: &str) {
+    let mut cmd = Command::new("docker");
+    cmd.arg("exec");
+    if let Some(user) = user {
+        cmd.args(["-u", user]);
+    }
+    let _ = cmd
+        .args([container_id, "sh", "-c", KILL_TAGGED, "sh"])
+        .arg(format!("{PANE_VAR}={tag}"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
 }
 
 /// Whether docker says the container runs. Gone, stopped or unanswerable all
@@ -159,7 +229,7 @@ pub fn wait_for_container(repo_root: &Path, config_files: &[PathBuf], container_
     let stdin = std::io::stdin();
     let tty = stdin.is_terminal();
     loop {
-        if stopped_on_purpose(repo_root, container_id) {
+        if hung_up() || stopped_on_purpose(repo_root, container_id) {
             return Wait::GiveUp;
         }
         if let Ok(list) = discover::list(repo_root, config_files) {
