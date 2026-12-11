@@ -192,6 +192,11 @@ as opening VS Code on it. `herdr-devc up --rebuild` removes the existing
 container first (`--remove-existing-container`), so changed mounts and Features
 apply; volumes are kept.
 
+Only herdr-devc adds the project-folder mount, so a container created or rebuilt
+by VS Code lacks it. Every pane and `herdr-devc up` then print `warning: this
+container doesn't have the project folder … mounted` with the fix: rebuild it
+from herdr.
+
 ## Panes survive a rebuild
 
 A pane runs the container shell (or agent) as a child and stays in between, in

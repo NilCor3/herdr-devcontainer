@@ -143,9 +143,36 @@ pub fn project_folder(repo_root: &Path) -> Option<PathBuf> {
     same.then(|| parent.to_path_buf())
 }
 
+/// The project folder when the container doesn't have it mounted at its host
+/// path. Mounts are fixed when a container is created, and only herdr-devc adds
+/// this one, so a container created or rebuilt by VS Code lacks it: worktrees
+/// beside the main checkout are then outside the container.
+pub fn missing_project_mount(repo_root: &Path, same_path_mounts: &[PathBuf]) -> Option<PathBuf> {
+    let project = project_folder(repo_root)?;
+    (!same_path_mounts.iter().any(|m| m == &project)).then_some(project)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_container_without_the_project_mount_is_reported() {
+        let repo = Path::new("/u/dev/rentals/rentals");
+        let project = PathBuf::from("/u/dev/rentals");
+        // host-path alone (VS Code created it): only the main checkout.
+        assert_eq!(
+            missing_project_mount(repo, &[repo.to_path_buf()]),
+            Some(project.clone())
+        );
+        // herdr-devc created it: the project folder is there.
+        assert_eq!(
+            missing_project_mount(repo, &[repo.to_path_buf(), project]),
+            None
+        );
+        // Not in a project folder: nothing to miss.
+        assert_eq!(missing_project_mount(Path::new("/u/dev/blink"), &[]), None);
+    }
 
     #[test]
     fn project_folder_needs_the_same_name_one_level_up() {
@@ -179,6 +206,9 @@ mod tests {
                 "user.email=t@t",
                 "-c",
                 "user.name=t",
+                // A global commit.gpgsign would make the test wait on a signing agent.
+                "-c",
+                "commit.gpgsign=false",
                 "commit",
                 "--allow-empty",
                 "-m",

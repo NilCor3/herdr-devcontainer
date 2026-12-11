@@ -129,6 +129,10 @@ fn bring_up_repo(rebuild: bool) -> Result<Ready, Error> {
 /// Features apply; volumes such as personal-state are kept.
 pub fn run_up(rebuild: bool) -> Result<(), Error> {
     let ready = bring_up_repo(rebuild)?;
+    warn_missing_project_mount(
+        &ready.repo_root,
+        &discover::same_path_mounts(&ready.up_result.container_id),
+    );
     eprintln!(
         "dev container ready for {} ({})",
         ready.repo_root.display(),
@@ -139,6 +143,16 @@ pub fn run_up(rebuild: bool) -> Result<(), Error> {
             .unwrap_or(&ready.up_result.container_id)
     );
     Ok(())
+}
+
+fn warn_missing_project_mount(repo_root: &Path, mounts: &[PathBuf]) {
+    if let Some(project) = context::missing_project_mount(repo_root, mounts) {
+        eprintln!(
+            "warning: this container doesn't have the project folder {} mounted, so worktrees beside the repo aren't in it. \
+             It was probably created or rebuilt from VS Code. Rebuild it from herdr: prefix+s → Rebuild container (herdr-devc up --rebuild).",
+            project.display()
+        );
+    }
 }
 
 /// A pane: the container shell (or agent) as a child, kept across rebuilds.
@@ -224,6 +238,9 @@ fn pane_argv(
             repo_root: repo_root.display().to_string(),
         });
     }
+    // Said in every pane, not only a worktree's (which fails above with its own
+    // hint), so a VS Code create or rebuild is noticed the first time.
+    warn_missing_project_mount(repo_root, &mounts);
 
     let payload = if shell {
         Payload::Shell
