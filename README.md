@@ -235,9 +235,13 @@ extensions) live outside the repo, in `~/devcontainers/<project>/`
 | `devcontainer.json` | the overlay: only your additions (JSONC). For a repo without a config of its own, the whole config |
 
 At bring-up the overlay is merged onto the repo's config into
-`devcontainer.local.json` next to it (so the repo's relative paths keep
-working), added to the repo's `.git/info/exclude`, and passed as
-`devcontainer up --config`. Merge rules:
+`.herdr-devc/devcontainer.json` beside it (the CLI's `--config` accepts no file
+name but `devcontainer.json`), added to the repo's `.git/info/exclude`, and
+passed as `devcontainer up --config`. Being one folder down, the repo config's
+relative paths are rewritten (`build.dockerfile`, `build.context`, which a
+Dockerfile build without one gets as `..`, `dockerFile`/`context`,
+`dockerComposeFile`, local Features `./x` → `../x`). Paths in your overlay are
+not rewritten: use absolute ones. Merge rules:
 
 - `features`, `containerEnv`, `remoteEnv`, `portsAttributes`, and
   `customizations.<tool>.settings`: merged by key.

@@ -2,10 +2,11 @@
 //!
 //! An overlay is a devcontainer.json with only your additions (Features, mounts,
 //! env, extensions, lifecycle commands). At bring-up it is merged onto the
-//! repo's own config into `devcontainer.local.json` next to that config, so the
-//! repo's relative paths (Dockerfile, compose files, local Features) keep
-//! working, and `devcontainer up --config` starts from the result. A repo
-//! without a config of its own starts from the overlay alone.
+//! repo's own config into `.herdr-devc/devcontainer.json` beside that config
+//! (the CLI accepts no other file name), with the repo config's relative paths
+//! (Dockerfile, build context, compose files, local Features) rewritten for the
+//! folder one level down, and `devcontainer up --config` starts from the
+//! result. A repo without a config of its own starts from the overlay alone.
 //!
 //! The overlay's folder is found by its `config.json` (`{"repo": "<main
 //! checkout>"}`), not by its name, so two projects with the same name don't
@@ -21,8 +22,76 @@ use serde_json::{Map, Value};
 
 use crate::error::Error;
 
-/// The generated config's file name, next to the repo's own config.
-pub const GENERATED: &str = "devcontainer.local.json";
+/// The generated config: a folder beside the repo's own config, holding a
+/// `devcontainer.json` (`devcontainer up --config` refuses any other name).
+pub const GENERATED_DIR: &str = ".herdr-devc";
+
+/// Where the merged config of a repo config at `base` goes.
+pub fn generated_path(base: &Path) -> PathBuf {
+    base.with_file_name(GENERATED_DIR).join("devcontainer.json")
+}
+
+/// A path in the repo's config, made to resolve from the generated folder one
+/// level down. Absolute paths and URLs stay.
+fn one_up(path: &str) -> String {
+    if path.starts_with('/') || path.contains("://") {
+        path.to_string()
+    } else {
+        format!("../{}", path.strip_prefix("./").unwrap_or(path))
+    }
+}
+
+/// Rewrites the repo config's relative paths for the generated folder: they
+/// resolve against the config's own folder. A Dockerfile build without a
+/// context used the config's folder as context, so it gets that explicitly.
+pub fn relocate(config: &mut Value) {
+    let Value::Object(obj) = config else { return };
+    if let Some(Value::Object(build)) = obj.get_mut("build") {
+        if let Some(Value::String(d)) = build.get_mut("dockerfile") {
+            *d = one_up(d);
+            match build.get_mut("context") {
+                Some(Value::String(c)) => *c = one_up(c),
+                _ => {
+                    build.insert("context".into(), Value::String("..".into()));
+                }
+            }
+        }
+    }
+    // The older top-level spelling.
+    if let Some(Value::String(d)) = obj.get_mut("dockerFile") {
+        *d = one_up(d);
+        match obj.get_mut("context") {
+            Some(Value::String(c)) => *c = one_up(c),
+            _ => {
+                obj.insert("context".into(), Value::String("..".into()));
+            }
+        }
+    }
+    match obj.get_mut("dockerComposeFile") {
+        Some(Value::String(f)) => *f = one_up(f),
+        Some(Value::Array(files)) => {
+            for f in files.iter_mut() {
+                if let Value::String(s) = f {
+                    *s = one_up(s);
+                }
+            }
+        }
+        _ => {}
+    }
+    // Local Features are keys like "./my-feature".
+    if let Some(Value::Object(features)) = obj.get_mut("features") {
+        let local: Vec<String> = features
+            .keys()
+            .filter(|k| k.starts_with("./") || k.starts_with("../"))
+            .cloned()
+            .collect();
+        for key in local {
+            if let Some(v) = features.remove(&key) {
+                features.insert(one_up(&key), v);
+            }
+        }
+    }
+}
 
 /// First-line marker in an overlay: the repo config version you accepted.
 const ACCEPTED: &str = "// repo-config:";
@@ -121,7 +190,7 @@ pub fn find(dir: &Path, main: &Path) -> Result<Option<Found>, Error> {
                 .into_iter()
                 .find(|p| p.is_file());
             let config = match &base {
-                Some(b) => b.with_file_name(GENERATED),
+                Some(b) => generated_path(b),
                 None => overlay.clone(),
             };
             Ok(Some(Found {
@@ -717,12 +786,15 @@ pub fn init(
     Ok((found, conflicts))
 }
 
-/// Adds the generated file to the repo's `.git/info/exclude` once.
+/// Adds the generated config's folder to the repo's `.git/info/exclude` once.
 fn exclude(repo: &Path, generated: &Path) -> Result<(), Error> {
-    let Ok(rel) = generated.strip_prefix(repo) else {
+    let Some(folder) = generated.parent() else {
         return Ok(());
     };
-    let rel = format!("/{}", rel.display());
+    let Ok(rel) = folder.strip_prefix(repo) else {
+        return Ok(());
+    };
+    let rel = format!("/{}/", rel.display());
     let path = repo.join(".git").join("info").join("exclude");
     let current = std::fs::read_to_string(&path).unwrap_or_default();
     if current.lines().any(|l| l.trim() == rel) {
@@ -746,7 +818,12 @@ fn exclude(repo: &Path, generated: &Path) -> Result<(), Error> {
 pub fn merged(found: &Found) -> Result<(Value, Vec<Conflict>), Error> {
     let overlay = read_jsonc(&found.overlay)?;
     match &found.base {
-        Some(base) => Ok(merge(&read_jsonc(base)?, &overlay)),
+        Some(base) => {
+            // The result lives one folder down from the repo's config.
+            let mut base = read_jsonc(base)?;
+            relocate(&mut base);
+            Ok(merge(&base, &overlay))
+        }
         None => Ok((overlay, vec![])),
     }
 }
@@ -782,6 +859,9 @@ pub fn prepare(repo: &Path, found: &Found, interactive: bool) -> Result<Vec<Conf
             serde_json::to_string_pretty(&value).unwrap_or_default()
         );
         if std::fs::read_to_string(&found.config).ok().as_deref() != Some(text.as_str()) {
+            if let Some(folder) = found.config.parent() {
+                std::fs::create_dir_all(folder)?;
+            }
             std::fs::write(&found.config, text)?;
         }
         exclude(repo, &found.config)?;
@@ -948,7 +1028,10 @@ mod tests {
             found.base,
             Some(main.join(".devcontainer/devcontainer.json"))
         );
-        assert_eq!(found.config, main.join(".devcontainer").join(GENERATED));
+        assert_eq!(
+            found.config,
+            main.join(".devcontainer/.herdr-devc/devcontainer.json")
+        );
         // Another repo has none.
         let other = tempfile::tempdir().unwrap();
         assert_eq!(find(overlays.path(), other.path()).unwrap(), None);
@@ -989,7 +1072,7 @@ mod tests {
             json!({"image": "node:24", "containerEnv": {"MINE": "1"}})
         );
         let exclude = std::fs::read_to_string(repo.path().join(".git/info/exclude")).unwrap();
-        assert!(exclude.contains("/.devcontainer/devcontainer.local.json"));
+        assert!(exclude.contains("/.devcontainer/.herdr-devc/"));
         // Idempotent: a second run adds no second exclude line.
         prepare(&repo.path().canonicalize().unwrap(), &found, false).unwrap();
         let again = std::fs::read_to_string(repo.path().join(".git/info/exclude")).unwrap();
@@ -1019,7 +1102,43 @@ mod tests {
         assert!(text.contains("\n// "), "template comment kept: {text}");
         assert_eq!(check(&main, &found).unwrap(), Accepted::Same);
         let exclude = std::fs::read_to_string(main.join(".git/info/exclude")).unwrap();
-        assert!(exclude.contains("/.devcontainer/devcontainer.local.json"));
+        assert!(exclude.contains("/.devcontainer/.herdr-devc/"));
+    }
+
+    #[test]
+    fn the_repo_configs_relative_paths_resolve_from_the_generated_folder() {
+        let mut v = json!({
+            "build": {"dockerfile": "Dockerfile"},
+            "dockerComposeFile": ["compose.yml", "/abs/compose.yml"],
+            "features": {"./local-feature": {}, "ghcr.io/x/y:1": {}}
+        });
+        relocate(&mut v);
+        assert_eq!(
+            v["build"],
+            json!({"dockerfile": "../Dockerfile", "context": ".."})
+        );
+        assert_eq!(
+            v["dockerComposeFile"],
+            json!(["../compose.yml", "/abs/compose.yml"])
+        );
+        assert!(v["features"].get("../local-feature").is_some());
+        assert!(v["features"].get("ghcr.io/x/y:1").is_some());
+
+        let mut v = json!({"build": {"dockerfile": "Dockerfile", "context": ".."}});
+        relocate(&mut v);
+        assert_eq!(
+            v["build"],
+            json!({"dockerfile": "../Dockerfile", "context": "../.."})
+        );
+
+        let mut v = json!({"dockerFile": "Dockerfile"});
+        relocate(&mut v);
+        assert_eq!(v, json!({"dockerFile": "../Dockerfile", "context": ".."}));
+
+        // An image-based config has nothing to rewrite.
+        let mut v = json!({"image": "node:24"});
+        relocate(&mut v);
+        assert_eq!(v, json!({"image": "node:24"}));
     }
 
     #[test]
