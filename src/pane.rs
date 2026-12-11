@@ -4,7 +4,9 @@ use std::time::Duration;
 use crate::discover::{self, Container};
 use crate::error::Error;
 use crate::exec::{self, Payload};
-use crate::{config, context, detect, lockfile, preflight, shell, supervise, up, vscode, workdir};
+use crate::{
+    agents, config, context, detect, lockfile, preflight, shell, supervise, up, vscode, workdir,
+};
 
 /// Spec wrapper-flow step 4. `select_running` already refuses to choose between
 /// several running matches; here we only need its error, not its selection.
@@ -182,15 +184,28 @@ pub fn run_pane(shell: bool) -> Result<(), Error> {
                 ready.cwd.path.display()
             );
         }
-        let (argv, agent) = pane_argv(&ready, shell, reconnect, &tag)?;
-        let code = supervise::run_child(&argv, agent.as_deref())?;
+        let argv = pane_argv(&ready, shell, reconnect, &tag)?;
         let id = &ready.up_result.container_id;
-        // The pane was closed: end what it started in the container too.
+        let user = ready.up_result.remote_user.as_deref();
+        let watcher = agents::Watcher::start(id, user, &tag);
+        let code = supervise::run_child(&argv)?;
+        // The pane was closed: end what it started in the container too. No
+        // release: herdr may be shutting down and keeping the resume command.
         if supervise::hung_up() {
-            supervise::kill_tagged(id, ready.up_result.remote_user.as_deref(), &tag);
+            if let Some(w) = watcher {
+                w.stop(false);
+            }
+            supervise::kill_tagged(id, user, &tag);
             std::process::exit(code);
         }
+        // The pane stays in herdr from here on (it closes with the shell, or
+        // waits for a rebuild), so nothing may stay reported as running.
+        if let Some(w) = watcher {
+            w.stop(true);
+        }
         if supervise::container_running(id) || supervise::stopped_on_purpose(&ready.repo_root, id) {
+            // The shell ended; the watcher (and anything left) goes with it.
+            supervise::kill_tagged(id, user, &tag);
             std::process::exit(code);
         }
         let config_files = ready.detection.discovery_config_files(&ready.repo_root);
@@ -207,13 +222,8 @@ pub fn run_pane(shell: bool) -> Result<(), Error> {
     }
 }
 
-/// The `devcontainer exec` argv for this pane, and the agent it runs.
-fn pane_argv(
-    ready: &Ready,
-    shell: bool,
-    reconnect: bool,
-    tag: &str,
-) -> Result<(Vec<String>, Option<String>), Error> {
+/// The `devcontainer exec` argv for this pane.
+fn pane_argv(ready: &Ready, shell: bool, reconnect: bool, tag: &str) -> Result<Vec<String>, Error> {
     let Ready {
         cfg,
         repo_cfg,
@@ -293,8 +303,7 @@ fn pane_argv(
         vscode_session: cfg.keep_container_running,
         payload: &payload,
     });
-    let agent = exec::agent_name(&payload);
-    Ok((argv, agent))
+    Ok(argv)
 }
 
 #[cfg(test)]

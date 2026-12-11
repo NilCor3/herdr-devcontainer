@@ -45,10 +45,9 @@ pub fn run_open(entrypoint: Option<&str>) -> Result<(), Error> {
     let env_value = std::env::var("HERDR_BIN_PATH").ok();
     let path_var = std::env::var("PATH").unwrap_or_default();
     let herdr_bin = resolve_herdr_bin(env_value.as_deref(), &path_var)?;
-    Err(Error::Io(exec::exec_into(
-        &open_argv(&herdr_bin, entrypoint),
-        None,
-    )))
+    Err(Error::Io(exec::exec_into(&open_argv(
+        &herdr_bin, entrypoint,
+    ))))
 }
 
 #[cfg(test)]

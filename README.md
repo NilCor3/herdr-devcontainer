@@ -2,8 +2,9 @@
 
 > **Fork of [gambtho/herdr-devcontainer](https://github.com/gambtho/herdr-devcontainer)** (v0.2.1) with:
 > macOS support; entering containers with `devcontainer exec` (remoteUser and the merged
-> `remoteEnv` as in VS Code, `TERM=xterm-256color`, `COLORTERM`, `SHELL`); `HERDR_AGENT` on
-> agent panes so herdr shows their status; a project-folder layout whose worktrees
+> `remoteEnv` as in VS Code, `TERM=xterm-256color`, `COLORTERM`, `SHELL`); agents in
+> container panes reported to herdr (state, resume after a restart) through their own
+> hooks and a per-pane relay; a project-folder layout whose worktrees
 > are mounted into the repo's container, and panes at the host path wherever it is
 > mounted; global `shell` and
 > `host_shell` settings; `default-shell` for herdr's `default_shell`; `herdr-devc up [--rebuild]`;
@@ -219,9 +220,66 @@ in that folder (or a fresh `claude` when there is none).
   only panes in *those* containers close; a later stop by anything else waits.
 - **Job control:** the child runs in its own process group and owns the
   terminal, as a job in an interactive shell does. Ctrl-C and Ctrl-Z reach only
-  the container shell, and herdr, which reads a pane's foreground process, sees
-  the child with its `HERDR_AGENT`, so agent status works as before.
+  the container shell.
 - The waiting pane polls docker every two seconds.
+
+## Agents in container panes
+
+herdr finds agents by their process on the host. In a container pane that
+process is `devcontainer exec`, so herdr can't see a `claude` inside it. The
+pane relays instead, so container agents get the sidebar status, `prefix+o` and
+resume-after-restart that host agents have:
+
+1. Every process a pane starts carries `HERDR_DEVC_PANE=<tag>` (the same tag the
+   close cleanup uses). The agent's own hooks, in the container, append one line
+   per lifecycle event to `/tmp/herdr-devc/<tag>`: `<agent> <event> [session]`.
+   herdr's CLI and socket exist only on the host, so the hooks can't report
+   themselves.
+2. For each connection the pane starts a watcher in the container (one
+   `docker exec`, tagged too): it follows that file and, once a second, scans
+   `/proc` for the known agent processes carrying the tag.
+3. The pane turns each line into a herdr call, as source `herdr-devc`:
+
+   | Event | herdr |
+   |---|---|
+   | `SessionStart` | `report-agent --state idle -- claude --resume <session>` |
+   | `UserPromptSubmit`, `PostToolUse` | `report-agent --state working` |
+   | `Stop` | `report-agent --state idle` |
+   | `Notification` (permission prompt, question) | `report-agent --state blocked` |
+   | `SessionEnd`, or the process gone without it | `release-agent` |
+
+Facts this rests on (herdr 0.9.5, checked by hand; herdr's guide is
+<https://herdr.dev/tui/docs/add-herdr-support/>):
+
+- A report is authoritative: herdr does no detection of its own for the pane,
+  so every state is reported, and the release is explicit (herdr doesn't see the
+  container prompt come back).
+- `--seq` must grow with every call from the source, across processes, so it is
+  the time in nanoseconds. `release-agent` wants the pane id before its flags.
+- After a herdr restart, herdr restores the pane with the default shell (here
+  the container shell, through `default-shell`) and types the reported resume
+  command into it, so `claude --resume <session>` runs in the container.
+- The agent is labelled `claude-devc`, not herdr's own `claude`, which belongs
+  to herdr's integration.
+- No release on a hangup: herdr may be shutting down and saving the resume
+  command. On a rebuild or a normal exit, what is still reported is released.
+
+The agent pane (`command`) runs the configured command in the container shell
+and then that shell again, so quitting the agent leaves a prompt. Typing the
+agent's command in a shell pane works the same.
+
+### Adding an agent
+
+1. A row in `AGENTS` (`src/agents.rs`): the key its hooks write, the label herdr
+   shows (not herdr's own name for it), its process name (`/proc/<pid>/comm`)
+   and its resume command.
+2. Hooks in the agent's own config, in the container only, appending
+   `<key> <event> <session>` to `/tmp/herdr-devc/$HERDR_DEVC_PANE` for start,
+   prompt, tool use, done, needs-input and end; map its event names in
+   `Tracker::handle`.
+3. An agent without hooks (or before its hooks are installed) is still tracked
+   from the `/proc` scan alone: reported idle when it appears, released when it
+   ends; no working/idle and no resume.
 
 ## Keybindings
 

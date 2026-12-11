@@ -197,11 +197,10 @@ pub fn exec_argv(spec: &ExecSpec) -> Vec<String> {
     argv
 }
 
-/// The agent a command pane runs, for herdr's `HERDR_AGENT`. herdr finds agents
-/// by their process, and the process here is the host-side exec, so without
-/// this an agent in the container is invisible. Only a plain first word
-/// (`claude`, `/usr/bin/codex`) names one; `source env.sh && claude` or
-/// `FOO=1 claude` does not, and then nothing is claimed.
+/// The agent a command pane runs, so a reconnect can resume it (`claude` →
+/// `claude --continue`). Only a plain first word (`claude`, `/usr/bin/codex`)
+/// names one; `source env.sh && claude` or `FOO=1 claude` does not. herdr
+/// learns about the agent from the watcher in `agents`, not from this.
 pub fn agent_name(payload: &Payload) -> Option<String> {
     let Payload::Command(cmd) = payload else {
         return None;
@@ -217,13 +216,10 @@ pub fn agent_name(payload: &Payload) -> Option<String> {
 
 /// Replaces the current process. Returns only if exec failed. (Panes use
 /// `supervise::run_child` instead, to outlive a rebuild.)
-pub fn exec_into(argv: &[String], agent: Option<&str>) -> std::io::Error {
+pub fn exec_into(argv: &[String]) -> std::io::Error {
     use std::os::unix::process::CommandExt;
     let mut cmd = std::process::Command::new(&argv[0]);
     cmd.args(&argv[1..]);
-    if let Some(agent) = agent {
-        cmd.env("HERDR_AGENT", agent);
-    }
     cmd.exec()
 }
 

@@ -37,18 +37,30 @@ pub fn resolve_repo_root(ctx: &PluginContext, process_cwd: &Path) -> Result<Path
             return Ok(canon);
         }
     }
-    let candidates = [
-        ctx.focused_pane_cwd.as_deref().map(Path::new),
-        ctx.workspace_cwd.as_deref().map(Path::new),
-        Some(process_cwd),
-    ];
-    for dir in candidates.into_iter().flatten() {
+    let from_herdr: Vec<&Path> = [
+        ctx.focused_pane_cwd.as_deref(),
+        ctx.workspace_cwd.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|d| !d.trim().is_empty())
+    .map(Path::new)
+    .collect();
+    // The process cwd only without herdr's context: a plugin pane starts in the
+    // plugin's own folder, which is a repo, so falling back to it blamed the
+    // plugin for having no dev container when the pane was opened outside one.
+    let candidates = if from_herdr.is_empty() {
+        vec![process_cwd]
+    } else {
+        from_herdr.clone()
+    };
+    for dir in &candidates {
         if let Some(root) = main_worktree_root(dir) {
             return Ok(root);
         }
     }
     Err(Error::NotAGitRepo {
-        cwd: process_cwd.display().to_string(),
+        cwd: candidates[0].display().to_string(),
     })
 }
 
@@ -348,6 +360,25 @@ mod tests {
         let cwd = pane_cwd(&ctx, tmp.path());
         assert_eq!(cwd.path, tmp.path().canonicalize().unwrap());
         assert_eq!(cwd.unresolved, None);
+    }
+
+    #[test]
+    fn a_pane_outside_any_repo_names_its_folder_not_the_process_cwd() {
+        // The process cwd is a repo (as the plugin's own folder is), the folder
+        // herdr names is not: the error is about the folder herdr named.
+        let repo = tempfile::tempdir().unwrap();
+        make_repo(repo.path());
+        let outside = tempfile::tempdir().unwrap();
+        let ctx = PluginContext {
+            focused_pane_cwd: Some(outside.path().display().to_string()),
+            ..Default::default()
+        };
+        match resolve_repo_root(&ctx, repo.path()).unwrap_err() {
+            crate::error::Error::NotAGitRepo { cwd } => {
+                assert_eq!(cwd, outside.path().display().to_string())
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[test]

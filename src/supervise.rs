@@ -8,8 +8,9 @@
 //!
 //! The child runs in its own process group and owns the terminal, as a job of
 //! an interactive shell does: Ctrl-C and Ctrl-Z reach only the container shell,
-//! and herdr, which reads the pane's foreground process, sees the child (with
-//! its HERDR_AGENT) rather than this supervisor.
+//! and herdr, which reads the pane's foreground process, sees the child rather
+//! than this supervisor. Agents inside the container are reported to herdr by
+//! the watcher in `agents`, not claimed up front.
 
 use std::io::IsTerminal;
 use std::os::fd::AsFd;
@@ -51,12 +52,9 @@ fn give_fd0(pgrp: Pid) {
 
 /// Runs argv in its own process group in the foreground, waits, and takes the
 /// terminal back. Returns the exit code, 128 + signal when killed by one.
-pub fn run_child(argv: &[String], agent: Option<&str>) -> std::io::Result<i32> {
+pub fn run_child(argv: &[String]) -> std::io::Result<i32> {
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]);
-    if let Some(agent) = agent {
-        cmd.env("HERDR_AGENT", agent);
-    }
     let tty = std::io::stdin().is_terminal();
     // The child takes the terminal itself before exec, so it never reads it
     // while still in the background (which would stop it with SIGTTIN).
@@ -335,9 +333,9 @@ mod tests {
 
     #[test]
     fn the_childs_exit_code_comes_back() {
-        let code = run_child(&["sh".into(), "-c".into(), "exit 3".into()], None).unwrap();
+        let code = run_child(&["sh".into(), "-c".into(), "exit 3".into()]).unwrap();
         assert_eq!(code, 3);
-        let code = run_child(&["sh".into(), "-c".into(), "kill -TERM $$".into()], None).unwrap();
+        let code = run_child(&["sh".into(), "-c".into(), "kill -TERM $$".into()]).unwrap();
         assert_eq!(code, 128 + 15);
     }
 }

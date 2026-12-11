@@ -1,3 +1,4 @@
+pub mod agents;
 pub mod compose;
 pub mod config;
 pub mod context;
