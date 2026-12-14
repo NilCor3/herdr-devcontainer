@@ -110,6 +110,8 @@ Three panes, and one action per pane that opens it from anywhere:
 | `shell` | `devcontainer.open-shell` | The container user's shell, interactive, inside the repository's Dev Container |
 | `command` | `devcontainer.open-command` | Runs the configured `command` payload through that same interactive shell; default `claude`. When it ends, the pane drops to that shell instead of closing |
 | `stop` | `devcontainer.open-stop` | Popup that identifies the repository's container — and, for a Compose-based Dev Container, every service alongside it — names them, asks for confirmation, and stops them |
+| `rebuild` | — | Tab that names the config, warns about a worktree's differing one and a full Docker disk, asks, then rebuilds the container (`herdr-devc rebuild`) |
+| `start` | — | Tab that starts the container (`herdr-devc start`), e.g. a worktree's own container just switched on |
 
 Open a pane directly:
 
@@ -197,6 +199,20 @@ Only herdr-devc adds the project-folder mount, so a container created or rebuilt
 by VS Code lacks it. Every pane and `herdr-devc up` then print `warning: this
 container doesn't have the project folder … mounted` with the fix: rebuild it
 from herdr.
+
+`herdr-devc rebuild` and `herdr-devc start` do the same from a herdr tab (the
+`rebuild` and `start` panes): they run in the focused pane's folder, the
+rebuild asks first, and both stay with the result until Enter. Use them from a
+menu instead of running a build in a popup, which herdr makes session-modal.
+
+Before building, `up` warns when Docker's disk has under 5 GB free or is over
+90% used (read with `df /` in any running container: on Docker Desktop they
+all share one disk). `herdr-devc disk` prints the percentage, for menus.
+
+When `wait_for` names a file whose first line starts with `failed` (e.g.
+`failed: exit 1 at chezmoi apply; log: …`), every pane prints `warning:
+personal setup failed: …`. The file is meant to be written on any exit, so
+panes never wait for nothing; this is how a failure still gets noticed.
 
 ## Panes survive a rebuild
 

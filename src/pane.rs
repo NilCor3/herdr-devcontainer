@@ -242,6 +242,9 @@ fn bring_up_repo(rebuild: bool) -> Result<Ready, Error> {
 pub fn run_up(rebuild: bool) -> Result<(), Error> {
     // Before the (possibly long) bring-up, so it's read while waiting. Not in
     // panes: every new pane would repeat it.
+    if let Some(w) = crate::disk::usage().as_ref().and_then(crate::disk::warning) {
+        eprintln!("{w}");
+    }
     let dir = std::env::current_dir()?;
     if let Some(main) = context::main_worktree_root(&dir) {
         let drift = warn_worktree_drift(&dir, &main);
@@ -268,6 +271,73 @@ pub fn run_up(rebuild: bool) -> Result<(), Error> {
             .unwrap_or(&ready.up_result.container_id)
     );
     Ok(())
+}
+
+/// `herdr-devc rebuild` / `herdr-devc start`: the menu's Rebuild container
+/// (and Start it now) as a herdr tab. The menu is a popup, and herdr popups
+/// are session-modal: a build inside one locked you out of switching spaces
+/// for minutes. This runs in the focused pane's folder (from herdr's context),
+/// asks first for a rebuild, and stays with the result until Enter.
+pub fn run_rebuild_pane(rebuild: bool) -> Result<(), Error> {
+    use std::io::{BufRead, Write};
+    let ctx = context::load_context();
+    let process_cwd = std::env::current_dir()?;
+    let cwd = context::pane_cwd(&ctx, &process_cwd).path;
+    // herdr starts plugin panes in the plugin's folder.
+    std::env::set_current_dir(&cwd)?;
+    let wait_enter = || {
+        eprint!("— press enter —");
+        let _ = std::io::stderr().flush();
+        let _ = std::io::stdin().lock().read_line(&mut String::new());
+    };
+    if rebuild {
+        // Prints the config on stdout and a worktree's drift on stderr.
+        let config = run_config_path(&cwd)?;
+        eprint!(
+            "Rebuild the dev container for {} from {}?\n\
+             It is removed and created again. Open panes wait and reconnect with a fresh shell \
+             (what runs in them now stops); history and caches (volumes) are kept. [y/N] ",
+            cwd.display(),
+            config
+                .as_deref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "?".into())
+        );
+        let _ = std::io::stderr().flush();
+        let mut answer = String::new();
+        std::io::stdin().lock().read_line(&mut answer)?;
+        if !matches!(answer.trim(), "y" | "Y" | "yes") {
+            return Ok(());
+        }
+    }
+    // An error is printed and held by main.
+    run_up(rebuild)?;
+    wait_enter();
+    Ok(())
+}
+
+/// The config `dir`'s container starts from, with the worktree warning; `None`
+/// when it has no dev container.
+fn run_config_path(dir: &Path) -> Result<Option<PathBuf>, Error> {
+    let Some(main_root) = context::main_worktree_root(dir) else {
+        return Ok(None);
+    };
+    let repo_root = context::container_root(&main_root, dir);
+    let cfg = config::load()?;
+    let detection = match detect::detect(&repo_root, &cfg.repo(&main_root)) {
+        Ok(d) => d,
+        Err(Error::NoDevcontainerConfig { .. } | Error::DisabledByConfig { .. }) => {
+            return Ok(None)
+        }
+        Err(e) => return Err(e),
+    };
+    warn_worktree_drift(dir, &main_root);
+    Ok(Some(
+        detection
+            .config_arg
+            .or(detection.config_file)
+            .unwrap_or_else(|| repo_root.join(".devcontainer").join("devcontainer.json")),
+    ))
 }
 
 /// The container is built from the main checkout's config, whichever checkout

@@ -35,6 +35,10 @@ pub const VSCODE_SESSION_ID: &str = "herdr-devcontainer";
 /// container (PID 1) started less than the configured seconds ago, wait for the
 /// rest of that window. An old container without the file never waits.
 ///
+/// The file is written on any exit, so panes never wait for nothing; a first
+/// line starting with `failed` (e.g. `failed: exit 1 at mise install; log: …`)
+/// is said in every pane, since the shell otherwise just looks misconfigured.
+///
 /// Then the `cd`. A directory that is not visible there (a checkout outside the
 /// mount) is reported, not fatal.
 pub const CD_SCRIPT: &str = concat!(
@@ -48,6 +52,8 @@ pub const CD_SCRIPT: &str = concat!(
     r#"while [ ! -e "$f" ] && [ "$left" -gt 0 ]; do sleep 1; left=$((left - 1)); done; "#,
     r#"[ -e "$f" ] || echo "note: $f did not appear; starting anyway" >&2; "#,
     r#"fi; "#,
+    r#"s=$(head -n 1 "$f" 2>/dev/null); "#,
+    r#"case $s in failed*) echo "warning: personal setup $s ($f). Fix the cause, then rebuild the container (prefix+s -> Rebuild container)." >&2;; esac; "#,
     r#"fi; "#,
     r#"cd -- "$HERDR_DEVC_CWD" 2>/dev/null || "#,
     r#"echo "note: $HERDR_DEVC_CWD is not available in the container; starting in $PWD" >&2; "#,
@@ -326,6 +332,33 @@ mod tests {
         );
         assert!(err.contains("waiting for"), "{err}");
         assert!(!err.contains("did not appear"), "{err}");
+    }
+
+    // A failed personal setup still writes the file (panes mustn't wait for
+    // nothing), so its content is the only signal: said in every pane.
+    #[test]
+    fn a_failed_setup_is_reported_and_a_good_one_is_silent() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let run = |content: &str| {
+            std::fs::write(&ready, content).unwrap();
+            let out = std::process::Command::new("sh")
+                .args(["-c", CD_SCRIPT, "sh", "true"])
+                .env(CWD_VAR, "/")
+                .env(WAIT_FOR_VAR, &ready)
+                .env(WAIT_SECS_VAR, "1")
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stderr).into_owned()
+        };
+        let err = run("failed: exit 1 at mise install; log: ~/x.log\n");
+        assert!(
+            err.contains("warning: personal setup failed: exit 1 at mise install"),
+            "{err}"
+        );
+        assert_eq!(run("ok\n"), "");
+        // Containers from before the status was written: an empty file.
+        assert_eq!(run(""), "");
     }
 
     /// The values that follow each `--remote-env`.

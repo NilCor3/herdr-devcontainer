@@ -5,6 +5,7 @@ pub mod context;
 pub mod default_shell;
 pub mod detect;
 pub mod discover;
+pub mod disk;
 pub mod error;
 pub mod exec;
 pub mod lockfile;

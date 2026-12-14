@@ -20,6 +20,20 @@ title = "Container Agent"
 placement = "split"
 command = ["./target/release/herdr-devc", "pane"]
 
+# Tabs, not the menu's popup: herdr popups are session-modal, and a build
+# takes minutes.
+[[panes]]
+id = "rebuild"
+title = "Rebuild Dev Container"
+placement = "tab"
+command = ["./target/release/herdr-devc", "rebuild"]
+
+[[panes]]
+id = "start"
+title = "Start Dev Container"
+placement = "tab"
+command = ["./target/release/herdr-devc", "start"]
+
 [[panes]]
 id = "stop"
 title = "Stop Dev Container"

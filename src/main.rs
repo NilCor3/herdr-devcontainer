@@ -14,6 +14,16 @@ fn main() {
         }
         Some("open") => open::run_open(args.get(1).map(String::as_str)),
         Some("up") => pane::run_up(args.iter().any(|a| a == "--rebuild")),
+        // The menu's Rebuild container / Start it now, as a herdr tab.
+        Some("rebuild") => pane::run_rebuild_pane(true),
+        Some("start") => pane::run_rebuild_pane(false),
+        // For the menu header: Docker's disk use in percent; nothing if unknown.
+        Some("disk") => {
+            if let Some(u) = herdr_devcontainer::disk::usage() {
+                println!("{}", u.used_percent);
+            }
+            std::process::exit(0);
+        }
         Some("init") => pane::run_init(&args[1..]),
         // "<repo>\t<config>" per overlay in ~/devcontainers: one call for many repos.
         Some("overlays") => {
@@ -50,7 +60,7 @@ fn main() {
         Some("default-shell") => default_shell::run(&args[1..]),
         _ => {
             eprintln!(
-                "usage: herdr-devc <pane [--shell] | up [--rebuild] | init [folder] [--image <image>] | config [--explain|--root] [folder] | own-container [on|off|status] [folder] | overlays | stop | open <entrypoint> | default-shell [shell args]>"
+                "usage: herdr-devc <pane [--shell] | up [--rebuild] | rebuild | start | disk | init [folder] [--image <image>] | config [--explain|--root] [folder] | own-container [on|off|status] [folder] | overlays | stop | open <entrypoint> | default-shell [shell args]>"
             );
             std::process::exit(2);
         }
