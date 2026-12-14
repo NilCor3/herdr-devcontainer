@@ -187,7 +187,10 @@ fn discovery_config_files(
 pub fn run_stop() -> Result<(), Error> {
     let ctx = context::load_context();
     let process_cwd = std::env::current_dir()?;
-    let repo_root = context::resolve_repo_root(&ctx, &process_cwd)?;
+    let main_root = context::resolve_repo_root(&ctx, &process_cwd)?;
+    // The container the focused pane is in: a worktree's own, or the shared one.
+    let repo_root =
+        context::container_root(&main_root, &context::pane_cwd(&ctx, &process_cwd).path);
     preflight::check_docker("docker")?;
 
     // Not `detect::detect`: a repo with `enabled = "false"` still has a
@@ -197,7 +200,7 @@ pub fn run_stop() -> Result<(), Error> {
     for warning in &cfg.warnings {
         eprintln!("config: {warning}");
     }
-    let config_files = discovery_config_files(&repo_root, &cfg.repo(&repo_root))?;
+    let config_files = discovery_config_files(&repo_root, &cfg.repo(&main_root))?;
 
     let containers = discover::list(&repo_root, &config_files)?;
     // Whether the first target is the dev container. Only then is there an

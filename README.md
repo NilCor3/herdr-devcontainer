@@ -271,6 +271,14 @@ Scripts use it instead of looking for `.devcontainer` themselves.
 The config is always the main checkout's: from a task worktree whose
 `.devcontainer` files differ, `config` and `up` print a warning on stderr
 listing them, so an edit tried there isn't silently ignored.
+A task worktree can have a container of its own instead, built from its own
+config: `herdr-devc own-container on|off|status [folder]` (a marker in the
+worktree's git dir, gone with the worktree), or `o` at the question
+`up --rebuild` asks when the configs differ. Its container is keyed on the
+worktree folder (`devcontainer.local_folder`), mounts the main checkout (or
+project folder) at its host path so git works, and merges your overlay onto
+the worktree's config without recording it. `config --root [folder]` prints
+the folder a container belongs to, which is what VS Code addresses it by.
 `herdr-devc overlays` lists every overlay as `<repo>\t<config>`, for scripts
 that check many repos at once.
 

@@ -27,8 +27,9 @@ fn main() {
         // For scripts: never holds, exit 1 when the folder has no dev container.
         Some("config") => {
             let explain = args.iter().any(|a| a == "--explain");
+            let root = args.iter().any(|a| a == "--root");
             let folder = args[1..].iter().find(|a| !a.starts_with("--"));
-            match pane::run_config(folder.map(std::path::Path::new), explain) {
+            match pane::run_config(folder.map(std::path::Path::new), explain, root) {
                 Ok(true) => std::process::exit(0),
                 Ok(false) => std::process::exit(1),
                 Err(err) => {
@@ -37,11 +38,19 @@ fn main() {
                 }
             }
         }
+        // For scripts (the menu): never holds.
+        Some("own-container") => match pane::run_own_container(&args[1..]) {
+            Ok(()) => std::process::exit(0),
+            Err(err) => {
+                eprintln!("error: {err}");
+                std::process::exit(1);
+            }
+        },
         // Never returns, and never holds: it always ends in some shell.
         Some("default-shell") => default_shell::run(&args[1..]),
         _ => {
             eprintln!(
-                "usage: herdr-devc <pane [--shell] | up [--rebuild] | init [folder] [--image <image>] | config [--explain] [folder] | overlays | stop | open <entrypoint> | default-shell [shell args]>"
+                "usage: herdr-devc <pane [--shell] | up [--rebuild] | init [folder] [--image <image>] | config [--explain|--root] [folder] | own-container [on|off|status] [folder] | overlays | stop | open <entrypoint> | default-shell [shell args]>"
             );
             std::process::exit(2);
         }

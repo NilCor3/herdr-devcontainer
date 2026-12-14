@@ -150,10 +150,18 @@ pub fn any(dir: &Path) -> bool {
 /// The overlay whose `config.json` names `main` (the main checkout). Folders
 /// starting with `_` or `.` (templates, generated files) are skipped.
 pub fn find(dir: &Path, main: &Path) -> Result<Option<Found>, Error> {
+    find_in(dir, main, main)
+}
+
+/// `find` for a container rooted at `root`: the overlay is matched by the
+/// repo's main checkout, but merged onto `root`'s config, which for a
+/// worktree with its own container is the worktree's.
+pub fn find_in(dir: &Path, main: &Path, root: &Path) -> Result<Option<Found>, Error> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Ok(None);
     };
     let main = main.canonicalize().unwrap_or_else(|_| main.to_path_buf());
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let mut matches = vec![];
     for entry in entries.flatten() {
         let folder = entry.path();
@@ -186,7 +194,7 @@ pub fn find(dir: &Path, main: &Path) -> Result<Option<Found>, Error> {
                     folder.join("config.json").display()
                 )));
             }
-            let base = crate::detect::config_candidates(&main, None)
+            let base = crate::detect::config_candidates(&root, None)
                 .into_iter()
                 .find(|p| p.is_file());
             let config = match &base {
@@ -795,7 +803,18 @@ fn exclude(repo: &Path, generated: &Path) -> Result<(), Error> {
         return Ok(());
     };
     let rel = format!("/{}/", rel.display());
-    let path = repo.join(".git").join("info").join("exclude");
+    // The common dir, not `<repo>/.git`: in a linked worktree `.git` is a
+    // file. info/exclude there applies to every worktree.
+    let git_dir = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+        .unwrap_or_else(|| repo.join(".git"));
+    let path = git_dir.join("info").join("exclude");
     let current = std::fs::read_to_string(&path).unwrap_or_default();
     if current.lines().any(|l| l.trim() == rel) {
         return Ok(());
@@ -832,8 +851,25 @@ pub fn merged(found: &Found) -> Result<(Value, Vec<Conflict>), Error> {
 /// `interactive`), the merge, the generated file and its exclude entry.
 /// Returns the conflicts, for the caller to print.
 pub fn prepare(repo: &Path, found: &Found, interactive: bool) -> Result<Vec<Conflict>, Error> {
+    prepare_for(repo, found, interactive, true)
+}
+
+/// `prepare`, where `shared` is false for a worktree's own container: its
+/// config is a branch's, so a difference from what you accepted (main's) is
+/// expected. It's said, never asked or recorded: the overlay's header stays
+/// main's.
+pub fn prepare_for(
+    repo: &Path,
+    found: &Found,
+    interactive: bool,
+    shared: bool,
+) -> Result<Vec<Conflict>, Error> {
     match check(repo, found)? {
         Accepted::NoBase | Accepted::Same => {}
+        Accepted::Unrecorded { .. } if !shared => {}
+        Accepted::Changed { accepted, now } if !shared => eprintln!(
+            "note: this worktree's dev container config differs from the one your overlay accepted ({accepted} → {now}); merging onto it without recording"
+        ),
         Accepted::Unrecorded { now } => {
             accept(found, &now)?;
             eprintln!(
@@ -1044,6 +1080,33 @@ mod tests {
         )
         .unwrap();
         assert!(find(overlays.path(), repo.path()).unwrap().is_some());
+    }
+
+    // A worktree's own container merges onto the worktree's config, but the
+    // overlay's accepted version stays main's: nothing is recorded.
+    #[test]
+    fn a_worktree_container_merges_onto_its_own_config_without_recording() {
+        let (repo, overlays, _) = setup(true);
+        let wt = tempfile::tempdir().unwrap();
+        std::fs::create_dir(wt.path().join(".devcontainer")).unwrap();
+        std::fs::write(
+            wt.path().join(".devcontainer/devcontainer.json"),
+            "{ \"image\": \"node:25\" }\n",
+        )
+        .unwrap();
+        let found = find_in(overlays.path(), repo.path(), wt.path())
+            .unwrap()
+            .unwrap();
+        let wt_root = wt.path().canonicalize().unwrap();
+        assert_eq!(
+            found.base,
+            Some(wt_root.join(".devcontainer/devcontainer.json"))
+        );
+        let before = std::fs::read_to_string(&found.overlay).unwrap();
+        prepare_for(&wt_root, &found, false, false).unwrap();
+        assert_eq!(std::fs::read_to_string(&found.overlay).unwrap(), before);
+        let generated = parse_jsonc(&std::fs::read_to_string(&found.config).unwrap()).unwrap();
+        assert_eq!(generated["image"], "node:25");
     }
 
     #[test]

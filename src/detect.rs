@@ -70,10 +70,14 @@ pub fn find_overlay(
     if rc.config.is_some() {
         return Ok(None);
     }
-    match crate::overlay::overlays_dir() {
-        Some(dir) => crate::overlay::find(&dir, repo_root),
-        None => Ok(None),
-    }
+    let Some(dir) = crate::overlay::overlays_dir() else {
+        return Ok(None);
+    };
+    // Overlays name the main checkout; a worktree with its own container
+    // (`context::container_root`) uses the same overlay on its own config.
+    let main =
+        crate::context::main_worktree_root(repo_root).unwrap_or_else(|| repo_root.to_path_buf());
+    crate::overlay::find_in(&dir, &main, repo_root)
 }
 
 /// The dev container files that differ between a checkout and the main

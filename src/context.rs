@@ -145,6 +145,45 @@ pub fn main_worktree_root(dir: &Path) -> Option<PathBuf> {
     Path::new(first).canonicalize().ok()
 }
 
+/// Marks a task worktree that has a container of its own, built from its own
+/// `.devcontainer`. Kept in the worktree's private git dir
+/// (`.git/worktrees/<name>/`): per worktree, never committed, and gone with
+/// `git worktree remove`.
+pub const OWN_CONTAINER_MARKER: &str = "herdr-devc-own-container";
+
+/// Where `checkout`'s own-container marker lives, for a linked worktree only:
+/// the main checkout is the shared container's root already.
+pub fn own_container_marker(checkout: &Path, main: &Path) -> Option<PathBuf> {
+    if checkout == main {
+        return None;
+    }
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(checkout)
+        .args(["rev-parse", "--absolute-git-dir"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let git_dir = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    Some(git_dir.join(OWN_CONTAINER_MARKER))
+}
+
+/// The folder the container of `dir` belongs to: the main checkout (one
+/// container shared by all worktrees), or `dir`'s worktree when it's marked
+/// for a container of its own. Everything container-scoped (discovery label,
+/// lock, `--workspace-folder`) keys on this.
+pub fn container_root(main: &Path, dir: &Path) -> PathBuf {
+    let Some(checkout) = checkout_root(dir) else {
+        return main.to_path_buf();
+    };
+    match own_container_marker(&checkout, main) {
+        Some(marker) if marker.is_file() => checkout,
+        _ => main.to_path_buf(),
+    }
+}
+
 /// The project folder when the main checkout uses the project-folder layout:
 /// `<project>/<repo>` with the same name, and worktrees beside it as
 /// `<project>/<repo>-<branch>`. A plain name check, so a repo never gets its
@@ -277,6 +316,37 @@ mod tests {
         };
         let root = resolve_repo_root(&ctx, Path::new("/")).unwrap();
         assert_eq!(root, main.canonicalize().unwrap());
+    }
+
+    // Shared by default; a marked worktree is its own container's root, and
+    // only that worktree: main and unmarked worktrees stay on the shared one.
+    #[test]
+    fn a_marked_worktree_is_its_own_container_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let main = tmp.path().join("main");
+        std::fs::create_dir(&main).unwrap();
+        make_repo(&main);
+        let main = main.canonicalize().unwrap();
+        let (own, other) = (tmp.path().join("own"), tmp.path().join("other"));
+        git(
+            &main,
+            &["worktree", "add", own.to_str().unwrap(), "-b", "own"],
+        );
+        git(
+            &main,
+            &["worktree", "add", other.to_str().unwrap(), "-b", "other"],
+        );
+        let own = own.canonicalize().unwrap();
+        assert_eq!(container_root(&main, &own), main);
+
+        let marker = own_container_marker(&own, &main).unwrap();
+        std::fs::write(&marker, "").unwrap();
+        assert_eq!(container_root(&main, &own), own);
+        std::fs::create_dir(own.join("sub")).unwrap();
+        assert_eq!(container_root(&main, &own.join("sub")), own);
+        assert_eq!(container_root(&main, &other), main);
+        assert_eq!(container_root(&main, &main), main);
+        assert_eq!(own_container_marker(&main, &main), None);
     }
 
     #[test]

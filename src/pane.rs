@@ -49,7 +49,12 @@ fn up_args(cfg: &config::Config, repo_cfg: &config::RepoConfig) -> Vec<String> {
 struct Ready {
     cfg: config::Config,
     repo_cfg: config::RepoConfig,
+    /// The container's root: the main checkout, or a worktree with its own
+    /// container (`context::container_root`).
     repo_root: PathBuf,
+    /// The repo's main checkout, for what stays repo-wide (the project-folder
+    /// mount).
+    main_root: PathBuf,
     cwd: context::PaneCwd,
     detection: detect::Detection,
     devcontainer_bin: PathBuf,
@@ -59,10 +64,15 @@ struct Ready {
 /// Extra `devcontainer up` flags that come from the repo's layout and the
 /// caller, not from config. A project folder (`<project>/<repo>`) is mounted at
 /// its host path so the worktrees beside the main checkout are in the
-/// container too. Mounts only apply when the container is created.
-fn layout_args(repo_root: &Path, rebuild: bool) -> Vec<String> {
+/// container too. A worktree's own container (`repo_root` isn't `main_root`)
+/// needs the main checkout too, without a project folder: the worktree's
+/// `.git` file points into its `.git`. Mounts only apply when the container
+/// is created.
+fn layout_args(repo_root: &Path, main_root: &Path, rebuild: bool) -> Vec<String> {
     let mut args = Vec::new();
-    if let Some(project) = context::project_folder(repo_root) {
+    let shared_mount = context::project_folder(main_root)
+        .or_else(|| (repo_root != main_root).then(|| main_root.to_path_buf()));
+    if let Some(project) = shared_mount {
         let p = project.display().to_string();
         // The CLI splits --mount on commas; such a path can't be expressed.
         if p.contains(',') {
@@ -145,9 +155,19 @@ fn bring_up_repo(rebuild: bool) -> Result<Ready, Error> {
 
     let ctx = context::load_context();
     let process_cwd = std::env::current_dir()?;
-    let repo_root = context::resolve_repo_root(&ctx, &process_cwd)?;
+    let main_root = context::resolve_repo_root(&ctx, &process_cwd)?;
     let cwd = context::pane_cwd(&ctx, &process_cwd);
-    let repo_cfg = cfg.repo(&repo_root);
+    let repo_root = context::container_root(&main_root, &cwd.path);
+    let shared = repo_root == main_root;
+    if !shared {
+        eprintln!(
+            "note: this worktree has its own dev container, from its own config ({})",
+            repo_root.display()
+        );
+    }
+    // Settings are per repo (keyed on the main checkout); the config they
+    // name is read from the container's root, the worktree's when it's its own.
+    let repo_cfg = cfg.repo(&main_root);
     let detection = detect::detect(&repo_root, &repo_cfg)?;
 
     let path_var = std::env::var("PATH").unwrap_or_default();
@@ -177,14 +197,15 @@ fn bring_up_repo(rebuild: bool) -> Result<Ready, Error> {
     check_unambiguous(&discover::list(&repo_root, &config_files)?, &repo_root)?;
 
     let mut args = up_args(&cfg, &repo_cfg);
-    args.extend(layout_args(&repo_root, rebuild));
+    args.extend(layout_args(&repo_root, &main_root, rebuild));
     let up_result = {
         let _lock = lockfile::acquire(&repo_root)?;
         // Inside the lock: only the pane that brings the container up asks about
         // a changed repo config; the others wait here and find it settled.
         if let Some(found) = &detection.overlay {
             use std::io::IsTerminal;
-            let conflicts = overlay::prepare(&repo_root, found, std::io::stdin().is_terminal())?;
+            let conflicts =
+                overlay::prepare_for(&repo_root, found, std::io::stdin().is_terminal(), shared)?;
             for c in &conflicts {
                 eprintln!(
                     "warning: your overlay overrides the repo's dev container config at {}: {} ({})",
@@ -206,6 +227,7 @@ fn bring_up_repo(rebuild: bool) -> Result<Ready, Error> {
         cfg,
         repo_cfg,
         repo_root,
+        main_root,
         cwd,
         detection,
         devcontainer_bin,
@@ -222,11 +244,18 @@ pub fn run_up(rebuild: bool) -> Result<(), Error> {
     // panes: every new pane would repeat it.
     let dir = std::env::current_dir()?;
     if let Some(main) = context::main_worktree_root(&dir) {
-        warn_worktree_drift(&dir, &main);
+        let drift = warn_worktree_drift(&dir, &main);
+        // A rebuild is where a config change is meant to apply, so that's where
+        // a worktree may switch to its own container. Without a terminal (a
+        // script) the warning is all: it stays shared.
+        use std::io::IsTerminal;
+        if rebuild && !drift.is_empty() && std::io::stdin().is_terminal() {
+            ask_own_container(&dir, &main)?;
+        }
     }
     let ready = bring_up_repo(rebuild)?;
     warn_missing_project_mount(
-        &ready.repo_root,
+        &ready.main_root,
         &discover::same_path_mounts(&ready.up_result.container_id),
     );
     eprintln!(
@@ -249,17 +278,98 @@ fn warn_worktree_drift(dir: &Path, repo_root: &Path) -> Vec<PathBuf> {
     let Some(checkout) = context::checkout_root(dir) else {
         return Vec::new();
     };
+    // A worktree with its own container is built from its own config.
+    if context::container_root(repo_root, dir) != repo_root {
+        return Vec::new();
+    }
     let drift = detect::worktree_config_drift(&checkout, repo_root);
     if !drift.is_empty() {
         let names: Vec<String> = drift.iter().map(|p| p.display().to_string()).collect();
         eprintln!(
             "warning: the container is built from the main checkout's config ({}); this worktree's differs: {}. \
-             To use the change, get it into the main checkout's branch, then rebuild.",
+             To use the change, get it into the main checkout's branch and rebuild, \
+             or give this worktree its own container (prefix+s → Use this worktree's own container).",
             repo_root.display(),
             names.join(", ")
         );
     }
     drift
+}
+
+/// Rebuilding from a worktree whose config differs: the shared container from
+/// main's config (as before), or a container of its own from its config.
+fn ask_own_container(dir: &Path, main: &Path) -> Result<(), Error> {
+    use std::io::{BufRead, Write};
+    eprint!(
+        "\r\n[s] rebuild the shared container (main's config) · [o] own container for this worktree (its config) · [q] cancel: "
+    );
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    std::io::stdin().lock().read_line(&mut answer)?;
+    match answer.trim() {
+        "s" | "S" => Ok(()),
+        "o" | "O" => set_own_container(dir, main, true).map(|_| ()),
+        _ => Err(Error::Other("cancelled; nothing was changed".into())),
+    }
+}
+
+/// Marks (or unmarks) `dir`'s worktree for a container of its own. Returns the
+/// worktree's folder.
+fn set_own_container(dir: &Path, main: &Path, on: bool) -> Result<PathBuf, Error> {
+    let checkout = context::checkout_root(dir).ok_or_else(|| Error::NotAGitRepo {
+        cwd: dir.display().to_string(),
+    })?;
+    let marker = context::own_container_marker(&checkout, main).ok_or_else(|| {
+        Error::Other(format!(
+            "{} is the main checkout: it always has the shared container",
+            checkout.display()
+        ))
+    })?;
+    if on {
+        std::fs::write(&marker, "")?;
+    } else if marker.is_file() {
+        // Our own state file, not the user's data.
+        std::fs::remove_file(&marker)?;
+    }
+    Ok(checkout)
+}
+
+/// `herdr-devc own-container [on|off|status] [folder]`: whether a task
+/// worktree has a container of its own. `on` takes effect at the next start
+/// (the menu starts it right away); `off` prints the worktree's folder so the
+/// caller can offer removing its container (`devcontainer.local_folder`).
+pub fn run_own_container(args: &[String]) -> Result<(), Error> {
+    let mut action = "status";
+    let mut folder = None;
+    for a in args {
+        match a.as_str() {
+            "on" | "off" | "status" => action = a,
+            other if !other.starts_with("--") => folder = Some(PathBuf::from(other)),
+            other => return Err(Error::Other(format!("unknown option {other}"))),
+        }
+    }
+    let dir = match folder {
+        Some(f) => f,
+        None => std::env::current_dir()?,
+    };
+    let main = context::main_worktree_root(&dir).ok_or_else(|| Error::NotAGitRepo {
+        cwd: dir.display().to_string(),
+    })?;
+    match action {
+        "on" => {
+            let checkout = set_own_container(&dir, &main, true)?;
+            println!("{}", checkout.display());
+        }
+        "off" => {
+            let checkout = set_own_container(&dir, &main, false)?;
+            println!("{}", checkout.display());
+        }
+        _ => {
+            let root = context::container_root(&main, &dir);
+            println!("{}", if root == main { "shared" } else { "own" });
+        }
+    }
+    Ok(())
 }
 
 fn warn_missing_project_mount(repo_root: &Path, mounts: &[PathBuf]) {
@@ -324,17 +434,20 @@ pub fn run_init(args: &[String]) -> Result<(), Error> {
 /// `.devcontainer` themselves (an overlay in ~/devcontainers counts). Prints the
 /// path; `--explain` also shows the overlay, the accepted repo config, the
 /// conflicts and the merged result. Changes nothing. `Ok(false)`: no dev
-/// container for this folder.
-pub fn run_config(folder: Option<&Path>, explain: bool) -> Result<bool, Error> {
+/// container for this folder. `--root` prints the folder the container belongs
+/// to instead (the main checkout, or a worktree with its own container): VS
+/// Code addresses a container by that folder and the config.
+pub fn run_config(folder: Option<&Path>, explain: bool, root: bool) -> Result<bool, Error> {
     let dir = match folder {
         Some(f) => f.to_path_buf(),
         None => std::env::current_dir()?,
     };
-    let Some(repo_root) = context::main_worktree_root(&dir) else {
+    let Some(main_root) = context::main_worktree_root(&dir) else {
         return Ok(false);
     };
+    let repo_root = context::container_root(&main_root, &dir);
     let cfg = config::load()?;
-    let detection = match detect::detect(&repo_root, &cfg.repo(&repo_root)) {
+    let detection = match detect::detect(&repo_root, &cfg.repo(&main_root)) {
         Ok(d) => d,
         Err(Error::NoDevcontainerConfig { .. } | Error::DisabledByConfig { .. }) => {
             return Ok(false)
@@ -346,14 +459,23 @@ pub fn run_config(folder: Option<&Path>, explain: bool) -> Result<bool, Error> {
         .clone()
         .or(detection.config_file.clone())
         .unwrap_or_else(|| repo_root.join(".devcontainer").join("devcontainer.json"));
+    if root {
+        println!("{}", repo_root.display());
+        return Ok(true);
+    }
     println!("{}", config_path.display());
     // stderr: scripts read the path from stdout, and the menu shows this.
-    let drift = warn_worktree_drift(&dir, &repo_root);
+    let drift = warn_worktree_drift(&dir, &main_root);
     if !explain {
         return Ok(true);
     }
-    println!("repo:     {}", repo_root.display());
-    if drift.is_empty() {
+    println!("repo:     {}", main_root.display());
+    if repo_root != main_root {
+        println!(
+            "worktree: has its own container, from its own config ({})",
+            repo_root.display()
+        );
+    } else if drift.is_empty() {
         println!("worktree: same dev container files as the main checkout");
     } else {
         let names: Vec<String> = drift.iter().map(|p| p.display().to_string()).collect();
@@ -467,6 +589,7 @@ fn pane_argv(ready: &Ready, shell: bool, reconnect: bool, tag: &str) -> Result<V
         cfg,
         repo_cfg,
         repo_root,
+        main_root,
         cwd,
         detection,
         devcontainer_bin,
@@ -489,7 +612,7 @@ fn pane_argv(ready: &Ready, shell: bool, reconnect: bool, tag: &str) -> Result<V
     }
     // Said in every pane, not only a worktree's (which fails above with its own
     // hint), so a VS Code create or rebuild is noticed the first time.
-    warn_missing_project_mount(repo_root, &mounts);
+    warn_missing_project_mount(main_root, &mounts);
 
     let payload = if shell {
         Payload::Shell
@@ -571,27 +694,49 @@ mod tests {
 
     #[test]
     fn a_project_folder_is_mounted_at_its_own_path() {
+        let main = Path::new("/u/dev/rentals/rentals");
         assert_eq!(
-            layout_args(Path::new("/u/dev/rentals/rentals"), false),
+            layout_args(main, main, false),
             vec![
                 "--mount",
                 "type=bind,source=/u/dev/rentals,target=/u/dev/rentals"
             ]
         );
+        // A worktree's own container gets the same project folder.
+        assert_eq!(
+            layout_args(Path::new("/u/dev/rentals/rentals-feat"), main, false),
+            layout_args(main, main, false)
+        );
     }
 
     #[test]
     fn a_plain_repo_gets_no_mount_and_rebuild_removes_the_container() {
-        assert!(layout_args(Path::new("/u/dev/learn/rentals"), false).is_empty());
+        let main = Path::new("/u/dev/learn/rentals");
+        assert!(layout_args(main, main, false).is_empty());
         assert_eq!(
-            layout_args(Path::new("/u/dev/learn/rentals"), true),
+            layout_args(main, main, true),
             vec!["--remove-existing-container"]
+        );
+    }
+
+    // Without a project folder, a worktree's own container still needs the
+    // main checkout (its .git) at the same path for git to work.
+    #[test]
+    fn a_worktree_container_outside_a_project_folder_mounts_the_main_checkout() {
+        let main = Path::new("/u/dev/learn/rentals");
+        assert_eq!(
+            layout_args(Path::new("/u/wt/feat"), main, false),
+            vec![
+                "--mount",
+                "type=bind,source=/u/dev/learn/rentals,target=/u/dev/learn/rentals"
+            ]
         );
     }
 
     #[test]
     fn a_comma_in_the_project_path_skips_the_mount() {
-        assert!(layout_args(Path::new("/u/a,b/x/x"), false).is_empty());
+        let main = Path::new("/u/a,b/x/x");
+        assert!(layout_args(main, main, false).is_empty());
     }
 
     #[test]
