@@ -282,8 +282,14 @@ image (`node` for Microsoft's Node images, else `vscode`). Without templates,
 built-in minimal ones are used. It refuses a repo that already has an overlay,
 validates the merge, and adds the exclude entry.
 
-A repo moved onto an overlay gets a new container once (the config path is
-part of its identity) and a new personal-state volume.
+A repo moved onto an overlay (or off one) gets a new container once, since the
+config path is part of its identity, and a new personal-state volume. The CLI
+finds containers by folder *and* config, so it would make the new one beside
+the old one; bring-up therefore looks for the repo's containers made from
+another config first and replaces them (`docker rm -f`, named volumes stay):
+without asking on a rebuild, after `[r] replace it · [q] cancel` on any other
+start, and not at all without a terminal (it refuses and points at the
+rebuild). Panes in the old container reconnect to the new one.
 
 ## Agents in container panes
 

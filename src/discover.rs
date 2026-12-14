@@ -182,6 +182,64 @@ pub fn list(repo_root: &Path, config_files: &[PathBuf]) -> Result<Vec<Container>
     Ok(dedupe_by_id(all))
 }
 
+/// A container of this repo made from another config than the one it starts
+/// from now (e.g. before you gave the repo an overlay, or after you removed
+/// one). The CLI finds a container by its folder *and* config labels, so it
+/// would create a second container beside this one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherConfig {
+    pub container: Container,
+    pub config_file: String,
+}
+
+/// Rows of `docker ps` with the config label as a fourth field, minus the
+/// containers made from one of `config_files`. A row without a config label is
+/// not a dev container the CLI made (Compose side services): left alone.
+pub fn parse_other_config(stdout: &str, config_files: &[PathBuf]) -> Vec<OtherConfig> {
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split('\t').map(str::trim).collect();
+            if f.len() != 4 || f[0].is_empty() || f[3].is_empty() {
+                return None;
+            }
+            if config_files.iter().any(|c| Path::new(f[3]) == c) {
+                return None;
+            }
+            Some(OtherConfig {
+                container: Container {
+                    id: f[0].to_string(),
+                    name: f[1].to_string(),
+                    state: f[2].to_lowercase(),
+                },
+                config_file: f[3].to_string(),
+            })
+        })
+        .collect()
+}
+
+pub fn from_other_config(
+    repo_root: &Path,
+    config_files: &[PathBuf],
+) -> Result<Vec<OtherConfig>, Error> {
+    let argv: Vec<String> = vec![
+        "docker".into(),
+        "ps".into(),
+        "-a".into(),
+        "--filter".into(),
+        format!("label=devcontainer.local_folder={}", repo_root.display()),
+        "--format".into(),
+        "{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Label \"devcontainer.config_file\"}}".into(),
+    ];
+    let res = run(
+        &argv,
+        Duration::from_secs(PS_TIMEOUT_SECS),
+        StderrMode::Capture,
+    )?;
+    check_ps_result(&res)?;
+    Ok(parse_other_config(&res.stdout, config_files))
+}
+
 /// The container's bind mounts that sit at their host path (see
 /// `workdir::parse_same_path_mounts`). Empty when docker can't answer: panes
 /// then use the `/workspaces` mapping, which always works for the repo itself.
@@ -212,6 +270,29 @@ pub fn same_path_mounts(container_id: &str) -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn containers_from_another_config_are_found_and_side_services_left_alone() {
+        let now = vec![PathBuf::from(
+            "/r/.devcontainer/.herdr-devc/devcontainer.json",
+        )];
+        let stdout = "aaa\told\trunning\t/r/.devcontainer/devcontainer.json\n\
+                      bbb\tnew\tRunning\t/r/.devcontainer/.herdr-devc/devcontainer.json\n\
+                      ccc\tdb\trunning\t\n";
+        let others = parse_other_config(stdout, &now);
+        assert_eq!(
+            others,
+            vec![OtherConfig {
+                container: Container {
+                    id: "aaa".into(),
+                    name: "old".into(),
+                    state: "running".into()
+                },
+                config_file: "/r/.devcontainer/devcontainer.json".into()
+            }]
+        );
+        assert_eq!(parse_other_config("", &now), vec![]);
+    }
 
     fn c(id: &str, name: &str, state: &str) -> Container {
         Container {

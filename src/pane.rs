@@ -78,6 +78,61 @@ fn layout_args(repo_root: &Path, rebuild: bool) -> Vec<String> {
     args
 }
 
+/// Removes the repo's containers made from another config (`docker rm -f`;
+/// named volumes stay). A rebuild does it without asking, since replacing the
+/// container is what it is for; otherwise asks, or refuses without a terminal.
+/// Panes in a removed container reconnect to the new one: they wait for any
+/// running container of the same folder.
+fn replace_other_config(
+    others: &[discover::OtherConfig],
+    config_files: &[PathBuf],
+    rebuild: bool,
+    interactive: bool,
+) -> Result<(), Error> {
+    use std::io::{BufRead, Write};
+    let now = config_files
+        .first()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    eprintln!("\r\nThis repo has a dev container made from another config than it starts from now ({now}):");
+    for o in others {
+        eprintln!(
+            "  {} ({}, {}) from {}",
+            o.container.name, o.container.id, o.container.state, o.config_file
+        );
+    }
+    if !rebuild {
+        if !interactive {
+            return Err(Error::Other(
+                "a container of this repo was made from another config; replace it with prefix+s → Rebuild container (herdr-devc up --rebuild)".into(),
+            ));
+        }
+        eprint!("[r] replace it (volumes are kept) · [q] cancel: ");
+        let _ = std::io::stderr().flush();
+        let mut line = String::new();
+        std::io::stdin().lock().read_line(&mut line)?;
+        if !line.trim().eq_ignore_ascii_case("r") {
+            return Err(Error::Other(
+                "cancelled: the repo's old container is still there".into(),
+            ));
+        }
+    }
+    for o in others {
+        let out = std::process::Command::new("docker")
+            .args(["rm", "-f", &o.container.id])
+            .output()?;
+        if !out.status.success() {
+            return Err(Error::Other(format!(
+                "docker rm -f {}: {}",
+                o.container.id,
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+        eprintln!("removed {} ({})", o.container.name, o.container.id);
+    }
+    Ok(())
+}
+
 /// Resolves the repo from herdr's context (else the process cwd) and runs
 /// `devcontainer up` on its main checkout. Every worktree shares that one
 /// container: worktrees live in the repo (`.worktrees/`) or beside it in its
@@ -99,8 +154,26 @@ fn bring_up_repo(rebuild: bool) -> Result<Ready, Error> {
     let devcontainer_bin = preflight::find_devcontainer(&path_var)?;
     preflight::check_docker("docker")?;
 
-    // Before taking the lock or starting anything: refuse an ambiguous repo.
     let config_files = detection.discovery_config_files(&repo_root);
+    // A container of this repo made from another config (the repo moved onto an
+    // overlay, or off one) must go first: the CLI would make a second container
+    // beside it, and two would make the repo ambiguous. Under the lock, so one
+    // pane asks and the others find it settled.
+    {
+        let _lock = lockfile::acquire(&repo_root)?;
+        let others = discover::from_other_config(&repo_root, &config_files)?;
+        if !others.is_empty() {
+            use std::io::IsTerminal;
+            replace_other_config(
+                &others,
+                &config_files,
+                rebuild,
+                std::io::stdin().is_terminal(),
+            )?;
+        }
+    }
+
+    // Before taking the lock or starting anything: refuse an ambiguous repo.
     check_unambiguous(&discover::list(&repo_root, &config_files)?, &repo_root)?;
 
     let mut args = up_args(&cfg, &repo_cfg);
@@ -214,7 +287,7 @@ pub fn run_init(args: &[String]) -> Result<(), Error> {
         );
     }
     println!(
-        "next: edit the overlay if needed, then open the repo (prefix+a). A container made from the repo's own config gets replaced once: prefix+s → Rebuild container."
+        "next: edit the overlay if needed, then open the repo (prefix+a), or prefix+s → Rebuild container if it's already open. A container made from the repo's own config is replaced at that start (a rebuild does it without asking); volumes are kept."
     );
     Ok(())
 }
