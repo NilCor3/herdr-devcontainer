@@ -280,6 +280,7 @@ pub fn run_up(rebuild: bool) -> Result<(), Error> {
 /// asks first for a rebuild, and stays with the result until Enter.
 pub fn run_rebuild_pane(rebuild: bool) -> Result<(), Error> {
     use std::io::{BufRead, Write};
+    focus_own_tab_soon();
     let ctx = context::load_context();
     let process_cwd = std::env::current_dir()?;
     let cwd = context::pane_cwd(&ctx, &process_cwd).path;
@@ -314,6 +315,26 @@ pub fn run_rebuild_pane(rebuild: bool) -> Result<(), Error> {
     run_up(rebuild)?;
     wait_enter();
     Ok(())
+}
+
+/// Opened from a menu popup, this tab loses focus when the popup closes: herdr
+/// hands it back to the pane the popup was over, undoing `--focus`. A job in
+/// the popup can't fix that (it ends with the popup), so the tab focuses
+/// itself, twice in case the popup is slow to close. Best effort, silent.
+fn focus_own_tab_soon() {
+    let Ok(tab) = std::env::var("HERDR_TAB_ID") else {
+        return;
+    };
+    std::thread::spawn(move || {
+        for delay_ms in [400, 800] {
+            std::thread::sleep(Duration::from_millis(delay_ms));
+            let _ = std::process::Command::new("herdr")
+                .args(["tab", "focus", &tab])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    });
 }
 
 /// The config `dir`'s container starts from, with the worktree warning; `None`
