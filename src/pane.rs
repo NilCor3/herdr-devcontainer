@@ -218,6 +218,12 @@ fn bring_up_repo(rebuild: bool) -> Result<Ready, Error> {
 /// `--rebuild` removes the existing container first, so new mounts and
 /// Features apply; volumes such as personal-state are kept.
 pub fn run_up(rebuild: bool) -> Result<(), Error> {
+    // Before the (possibly long) bring-up, so it's read while waiting. Not in
+    // panes: every new pane would repeat it.
+    let dir = std::env::current_dir()?;
+    if let Some(main) = context::main_worktree_root(&dir) {
+        warn_worktree_drift(&dir, &main);
+    }
     let ready = bring_up_repo(rebuild)?;
     warn_missing_project_mount(
         &ready.repo_root,
@@ -233,6 +239,27 @@ pub fn run_up(rebuild: bool) -> Result<(), Error> {
             .unwrap_or(&ready.up_result.container_id)
     );
     Ok(())
+}
+
+/// The container is built from the main checkout's config, whichever checkout
+/// you're in. Warns when `dir`'s checkout has different dev container files,
+/// so an edit tried in a task worktree isn't silently ignored. Returns the
+/// differing paths, for `config --explain`.
+fn warn_worktree_drift(dir: &Path, repo_root: &Path) -> Vec<PathBuf> {
+    let Some(checkout) = context::checkout_root(dir) else {
+        return Vec::new();
+    };
+    let drift = detect::worktree_config_drift(&checkout, repo_root);
+    if !drift.is_empty() {
+        let names: Vec<String> = drift.iter().map(|p| p.display().to_string()).collect();
+        eprintln!(
+            "warning: the container is built from the main checkout's config ({}); this worktree's differs: {}. \
+             To use the change, get it into the main checkout's branch, then rebuild.",
+            repo_root.display(),
+            names.join(", ")
+        );
+    }
+    drift
 }
 
 fn warn_missing_project_mount(repo_root: &Path, mounts: &[PathBuf]) {
@@ -320,10 +347,21 @@ pub fn run_config(folder: Option<&Path>, explain: bool) -> Result<bool, Error> {
         .or(detection.config_file.clone())
         .unwrap_or_else(|| repo_root.join(".devcontainer").join("devcontainer.json"));
     println!("{}", config_path.display());
+    // stderr: scripts read the path from stdout, and the menu shows this.
+    let drift = warn_worktree_drift(&dir, &repo_root);
     if !explain {
         return Ok(true);
     }
     println!("repo:     {}", repo_root.display());
+    if drift.is_empty() {
+        println!("worktree: same dev container files as the main checkout");
+    } else {
+        let names: Vec<String> = drift.iter().map(|p| p.display().to_string()).collect();
+        println!(
+            "worktree: differs from the main checkout, not used: {}",
+            names.join(", ")
+        );
+    }
     let Some(found) = &detection.overlay else {
         println!("overlay:  none (the repo's own config)");
         return Ok(true);

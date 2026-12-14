@@ -76,6 +76,49 @@ pub fn find_overlay(
     }
 }
 
+/// The dev container files that differ between a checkout and the main
+/// checkout, relative to the checkout (sorted). The container is always built
+/// from the main checkout's config, so an edit made in a task worktree would
+/// otherwise look like it did nothing. Compares what's on disk, not git, since
+/// an uncommitted edit is exactly the case to catch. Skips `.herdr-devc/`, the
+/// config generated from an overlay.
+pub fn worktree_config_drift(checkout: &Path, main: &Path) -> Vec<PathBuf> {
+    if checkout == main {
+        return Vec::new();
+    }
+    let mut files = std::collections::BTreeSet::new();
+    for root in [checkout, main] {
+        collect_files(root, Path::new(".devcontainer"), &mut files);
+        if root.join(".devcontainer.json").is_file() {
+            files.insert(PathBuf::from(".devcontainer.json"));
+        }
+    }
+    files
+        .into_iter()
+        .filter(|rel| std::fs::read(checkout.join(rel)).ok() != std::fs::read(main.join(rel)).ok())
+        .collect()
+}
+
+fn collect_files(root: &Path, rel: &Path, out: &mut std::collections::BTreeSet<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(root.join(rel)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name == crate::overlay::GENERATED_DIR {
+            continue;
+        }
+        let child = rel.join(&name);
+        match entry.file_type() {
+            Ok(t) if t.is_dir() => collect_files(root, &child, out),
+            Ok(_) => {
+                out.insert(child);
+            }
+            Err(_) => {}
+        }
+    }
+}
+
 pub fn detect(repo_root: &Path, rc: &RepoConfig) -> Result<Detection, Error> {
     // Validate before branching on `enabled`: `True` skips the stat, so a check
     // placed later would let an escaping path through in that mode.
@@ -167,6 +210,74 @@ mod tests {
         let det = detect(tmp.path(), &rc(Enabled::True, None)).unwrap();
         assert_eq!(det.config_file, None);
         assert_eq!(det.discovery_config_files(tmp.path()).len(), 2);
+    }
+
+    fn checkout_with(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        for (rel, body) in files {
+            let p = tmp.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        }
+        tmp
+    }
+
+    #[test]
+    fn the_main_checkout_never_drifts_from_itself() {
+        let main = checkout_with(&[(".devcontainer/devcontainer.json", "{}")]);
+        assert!(worktree_config_drift(main.path(), main.path()).is_empty());
+    }
+
+    #[test]
+    fn identical_configs_do_not_drift() {
+        let files = [
+            (".devcontainer/devcontainer.json", "{}"),
+            (".devcontainer/Dockerfile", "FROM x"),
+        ];
+        let (main, wt) = (checkout_with(&files), checkout_with(&files));
+        assert!(worktree_config_drift(wt.path(), main.path()).is_empty());
+    }
+
+    #[test]
+    fn changed_added_and_removed_files_drift() {
+        let main = checkout_with(&[
+            (".devcontainer/devcontainer.json", "{}"),
+            (".devcontainer/old.sh", "x"),
+        ]);
+        let wt = checkout_with(&[
+            (".devcontainer/devcontainer.json", "{\"image\":\"y\"}"),
+            (".devcontainer/features/new/install.sh", "x"),
+        ]);
+        assert_eq!(
+            worktree_config_drift(wt.path(), main.path()),
+            vec![
+                PathBuf::from(".devcontainer/devcontainer.json"),
+                PathBuf::from(".devcontainer/features/new/install.sh"),
+                PathBuf::from(".devcontainer/old.sh"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_top_level_config_drifts_too() {
+        let main = checkout_with(&[(".devcontainer.json", "{}")]);
+        let wt = checkout_with(&[(".devcontainer.json", "{ }")]);
+        assert_eq!(
+            worktree_config_drift(wt.path(), main.path()),
+            vec![PathBuf::from(".devcontainer.json")]
+        );
+    }
+
+    // The generated overlay output differs per checkout by design (and is
+    // written by every start), so it must never count as a change.
+    #[test]
+    fn the_generated_overlay_config_is_ignored() {
+        let main = checkout_with(&[(".devcontainer/devcontainer.json", "{}")]);
+        let wt = checkout_with(&[
+            (".devcontainer/devcontainer.json", "{}"),
+            (".devcontainer/.herdr-devc/devcontainer.json", "{\"x\":1}"),
+        ]);
+        assert!(worktree_config_drift(wt.path(), main.path()).is_empty());
     }
 
     #[test]

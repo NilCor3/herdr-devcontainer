@@ -268,6 +268,9 @@ is kept. Without a terminal (a script), it refuses instead.
 starts from (exit 1: no dev container); `--explain` adds the overlay, the
 accepted state, the conflicts and the merged result, and changes nothing.
 Scripts use it instead of looking for `.devcontainer` themselves.
+The config is always the main checkout's: from a task worktree whose
+`.devcontainer` files differ, `config` and `up` print a warning on stderr
+listing them, so an edit tried there isn't silently ignored.
 `herdr-devc overlays` lists every overlay as `<repo>\t<config>`, for scripts
 that check many repos at once.
 
